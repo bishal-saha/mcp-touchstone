@@ -63,7 +63,7 @@ async def test_version_check_accepts_any_rejection() -> None:
 async def test_name_check_is_skipped_without_prompts_or_resources() -> None:
     context = ctx()
     outcome = await one(context, NameHeaderMismatch)
-    assert outcome.status is Status.PASSED
+    assert outcome.status is Status.SKIPPED
     assert context.session.conn.calls == {}
 
 

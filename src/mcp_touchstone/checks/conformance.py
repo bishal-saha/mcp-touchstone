@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from mcp_touchstone.checks import Check, Context, Finding, Severity, register
+from mcp_touchstone.checks import Check, Context, Finding, NotApplicable, Severity, register
 from mcp_touchstone.protocol import Era
 
 
@@ -72,8 +72,17 @@ class DiscoverResultShape(Check):
 
 # -- helpers ---------------------------------------------------------------------------------------
 
-CACHEABLE_LISTS = ("tools/list", "prompts/list", "resources/list", "resources/templates/list")
+CACHEABLE = (
+    "tools/list",
+    "prompts/list",
+    "resources/list",
+    "resources/templates/list",
+    "resources/read",
+)
 UNKNOWN_VERSION = "1999-01-01"
+# Core result types. Extensions may add more, but only once negotiated; mcp-touchstone declares
+# no extensions, so a server must not send it any other value.
+KNOWN_RESULT_TYPES = ("complete", "input_required")
 DEFINED_MCP_CODES = frozenset({-32020, -32021, -32022})
 RETIRED_CODES = {-32002: "resource not found (use -32602)", -32042: "URL elicitation required"}
 
@@ -172,14 +181,18 @@ class ResultTypePresent(Check):
             value = result.get("resultType")
             if value is None:
                 missing[exchange.method] = missing.get(exchange.method, 0) + 1
-            elif not isinstance(value, str) or not value:
+            elif value not in KNOWN_RESULT_TYPES:
                 wrong[exchange.method] = value
         findings = [
             self.finding(f"{method} result has no resultType ({count}x)")
             for method, count in sorted(missing.items())
         ]
         findings += [
-            self.finding(f"{method} resultType must be a non-empty string", evidence=repr(value))
+            self.finding(
+                f'{method}: resultType must be "complete" or "input_required" (no extension '
+                "that adds others was negotiated)",
+                evidence=repr(value),
+            )
             for method, value in sorted(wrong.items())
         ]
         return findings
@@ -187,17 +200,18 @@ class ResultTypePresent(Check):
 
 @register
 class CacheHints(Check):
-    """List results carry valid cache hints.
+    """List and resource-read results carry valid cache hints.
 
-    ``tools/list``, ``prompts/list``, ``resources/list`` and ``resources/templates/list`` results
-    MUST carry ``ttlMs`` (an integer of 0 or more) and ``cacheScope`` (``"public"`` or
-    ``"private"``), and every page of one list MUST use the same ``cacheScope``. ``cacheScope``
-    decides whether a shared cache (a gateway, a proxy) may hand one user's list to another, so a
-    wrong value can leak data. (``server/discover`` is covered by MCP-CONF-001.)
+    ``tools/list``, ``prompts/list``, ``resources/list``, ``resources/templates/list`` and
+    ``resources/read`` results MUST carry ``ttlMs`` (an integer of 0 or more) and ``cacheScope``
+    (``"public"`` or ``"private"``), and every page of one list MUST use the same
+    ``cacheScope``. ``cacheScope`` decides whether a shared cache (a gateway, a proxy) may hand
+    one user's result to another, so a wrong value can leak data. (``server/discover`` is covered
+    by MCP-CONF-001.)
     """
 
     id = "MCP-CONF-004"
-    title = "list results carry valid cache hints"
+    title = "cacheable results carry valid cache hints"
     suite = "conformance"
     severity = Severity.HIGH
     spec_ref = "server/utilities/caching#cacheable-results"
@@ -210,7 +224,7 @@ class CacheHints(Check):
         chain_scope: dict[str, object] = {}
         for exchange in ctx.session.history:
             result = exchange.reply.result if exchange.reply is not None else None
-            if exchange.method not in CACHEABLE_LISTS or not isinstance(result, dict):
+            if exchange.method not in CACHEABLE or not isinstance(result, dict):
                 continue
             if result.get("resultType", "complete") != "complete":
                 continue
@@ -267,13 +281,13 @@ class DeterministicToolOrder(Check):
 
     async def run(self, ctx: Context) -> list[Finding]:
         if "tools" not in ctx.session.negotiation.capabilities:
-            return []
+            raise NotApplicable("the server has no tools")
         orders = []
         for _ in range(2):
             reply = await ctx.session.probe("tools/list")
             tools = reply.result.get("tools") if isinstance(reply.result, dict) else None
             if not isinstance(tools, list):
-                return []  # shape problems are MCP-CONF-009's job
+                raise NotApplicable("tools/list gave no list (see MCP-CONF-009)")
             orders.append([t.get("name") for t in tools if isinstance(t, dict)])
         first, second = orders
         if first != second and sorted(map(str, first)) == sorted(map(str, second)):
@@ -318,7 +332,7 @@ class ErrorObjects(Check):
             if not isinstance(message, str):
                 problems.append(f"message must be a string, got {message!r}")
             if modern and isinstance(code, int) and not isinstance(code, bool):
-                if -32099 <= code <= -32020 and code not in DEFINED_MCP_CODES:
+                if -32099 <= code <= -32020 and code not in DEFINED_MCP_CODES | set(RETIRED_CODES):
                     problems.append(f"code {code} is in the MCP-reserved range but not defined")
                 if code in RETIRED_CODES:
                     problems.append(f"code {code} ({RETIRED_CODES[code]}) is retired in 2026-07-28")
@@ -496,7 +510,7 @@ class InvalidCursor(Check):
             None,
         )
         if method is None:
-            return []
+            raise NotApplicable("the server lists no tools, prompts or resources")
         reply = await ctx.session.probe(method, {"cursor": INVALID_CURSOR})
         code = code_of(reply)
         if code == -32602:
@@ -523,7 +537,7 @@ class MissingResource(Check):
 
     async def run(self, ctx: Context) -> list[Finding]:
         if "resources" not in ctx.session.negotiation.capabilities:
-            return []
+            raise NotApplicable("the server has no resources")
         reply = await ctx.session.probe("resources/read", {"uri": MISSING_URI})
         code = code_of(reply)
         allowed = {-32602} if ctx.session.era is Era.MODERN else {-32602, -32002}
@@ -558,7 +572,7 @@ class MissingPrompt(Check):
 
     async def run(self, ctx: Context) -> list[Finding]:
         if "prompts" not in ctx.session.negotiation.capabilities:
-            return []
+            raise NotApplicable("the server has no prompts")
         reply = await ctx.session.probe("prompts/get", {"name": MISSING_PROMPT})
         code = code_of(reply)
         if code == -32602:

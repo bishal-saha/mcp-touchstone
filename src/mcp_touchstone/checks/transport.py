@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
-from mcp_touchstone.checks import Check, Context, Finding, Severity, register
+from mcp_touchstone.checks import Check, Context, Finding, NotApplicable, Severity, register
 from mcp_touchstone.jsonrpc import Incoming
-from mcp_touchstone.protocol import Era, modern_meta
+from mcp_touchstone.protocol import Era, is_modern, modern_meta
 from mcp_touchstone.session import modern_headers
 from mcp_touchstone.transport.http import HttpConnection
 
@@ -91,8 +91,6 @@ class _HeaderCheck(Check):
 
     async def run(self, ctx: Context) -> list[Finding]:
         reply = await self.bad_request(ctx)
-        if reply is None:
-            return []
         if reply.result is not None and reply.error is None:
             return [
                 self.finding(
@@ -191,7 +189,7 @@ class NameHeaderMismatch(_HeaderCheck):
         elif inv.resources and isinstance(inv.resources[0].get("uri"), str):
             method, params = "resources/read", {"uri": inv.resources[0]["uri"]}
         else:
-            return None  # nothing safe to name
+            raise NotApplicable("no prompt or resource to name (tools/call is never sent)")
         headers = {**_headers(ctx, method, params), "Mcp-Name": "mcp-touchstone-other-name"}
         return await ctx.session.probe(method, params, headers=headers)
 
@@ -216,8 +214,14 @@ class GetRefused(Check):
 
     async def run(self, ctx: Context) -> list[Finding]:
         conn = ctx.session.conn
-        if not isinstance(conn, HttpConnection):
-            return []
+        if not isinstance(conn, HttpConnection):  # pragma: no cover - transports excludes stdio
+            raise NotApplicable("not an HTTP connection")
+        discover = ctx.session.negotiation.discover_result or {}
+        listed = discover.get("supportedVersions")
+        if isinstance(listed, list) and any(
+            isinstance(v, str) and not is_modern(v) for v in listed
+        ):
+            raise NotApplicable("the server also supports 2025-11-25, whose GET stream is allowed")
         status = await conn.http_get()
         if 400 <= status < 500:
             return []

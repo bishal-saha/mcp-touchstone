@@ -74,4 +74,7 @@ async def check(target: Target, expected: dict[str, Any]) -> None:
     errors = [o for o in report.outcomes if o.status is Status.ERROR]
     assert failing == set(expected["failing"])
     assert errors == []
+    if "skipped" in expected:
+        skipped = {o.check_id for o in report.outcomes if o.status is Status.SKIPPED}
+        assert skipped == set(expected["skipped"])
     assert "tools/call" not in report.calls  # safe by default

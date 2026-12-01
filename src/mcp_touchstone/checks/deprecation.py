@@ -3,7 +3,7 @@ but the server should plan the move. See the spec's deprecated-features registry
 
 from __future__ import annotations
 
-from mcp_touchstone.checks import Check, Context, Finding, Severity, register
+from mcp_touchstone.checks import Check, Context, Finding, NotApplicable, Severity, register
 from mcp_touchstone.protocol import LATEST_MODERN, Era
 
 
@@ -26,11 +26,12 @@ class LegacyOnly(Check):
     async def run(self, ctx: Context) -> list[Finding]:
         negotiation = ctx.session.negotiation
         if not negotiation.probed_modern:
-            return []
+            raise NotApplicable("the legacy protocol was forced with --profile legacy")
         return [
             self.finding(
-                f"the server speaks only {negotiation.version}; clients that use "
-                f"{LATEST_MODERN} cannot connect to it"
+                f"the server did not answer as a {LATEST_MODERN} server and was tested as "
+                f"{negotiation.version}; clients that only speak {LATEST_MODERN} cannot use it "
+                "(see how the version was chosen)"
             )
         ]
 

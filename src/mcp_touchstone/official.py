@@ -16,9 +16,12 @@ Two things to know, both shown in the report:
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -39,9 +42,49 @@ _SEVERITY = {"FAILURE": Severity.MEDIUM, "WARNING": Severity.LOW}
 
 
 async def _run_process(command: list[str], timeout: float) -> tuple[int, str]:
-    with anyio.fail_after(timeout):
-        result = await anyio.run_process(command, check=False, stderr=subprocess.STDOUT)
-    return result.returncode, result.stdout.decode(errors="replace")
+    """Run the suite in its own process group; on timeout kill the whole group.
+
+    ``npx`` starts ``node`` as a child. Killing only ``npx`` would leave ``node`` calling the
+    server's tools after we report a timeout, so the whole group goes.
+    """
+    process = await anyio.open_process(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=sys.platform != "win32",
+    )
+    chunks: list[bytes] = []
+
+    async def drain() -> None:
+        if process.stdout is not None:
+            async for chunk in process.stdout:
+                chunks.append(chunk)
+
+    try:
+        with anyio.fail_after(timeout):
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(drain)
+                await process.wait()
+    except TimeoutError:
+        with anyio.CancelScope(shield=True):
+            _kill_group(process.pid)
+            await process.wait()
+        raise
+    finally:
+        with anyio.CancelScope(shield=True):
+            await process.aclose()
+    return process.returncode or 0, b"".join(chunks).decode(errors="replace")
+
+
+def _kill_group(pid: int) -> None:
+    try:
+        if sys.platform != "win32":
+            os.killpg(pid, signal.SIGKILL)
+        else:  # pragma: no cover - Windows
+            os.kill(pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 def _error(reason: str) -> Outcome:
@@ -59,6 +102,8 @@ async def run_official(
     runner: Runner | None = None,
 ) -> list[Outcome]:
     """Run the official suite against ``url`` for spec ``version``; never raises."""
+    if package.startswith("-"):
+        return [_error(f"not an npm package name: {package!r}")]
     if runner is None:
         if shutil.which("npx") is None:
             return [_error("npx was not found; install Node.js to use --with-official")]
@@ -79,7 +124,9 @@ async def run_official(
         try:
             _code, output = await runner(command, timeout)
         except TimeoutError:
-            return [_error(f"the official suite did not finish within {timeout:g} s")]
+            # Keep what finished before the timeout; say that the rest did not run.
+            partial = parse_results(Path(out))
+            return [*partial, _error(f"the official suite did not finish within {timeout:g} s")]
         except OSError as exc:
             return [_error(f"could not run the official suite: {exc}")]
         outcomes = parse_results(Path(out), not_scored=not_scored(output))

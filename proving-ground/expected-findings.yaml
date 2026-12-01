@@ -3,10 +3,19 @@
 # era: the era it must detect, or `negotiation_error` when it must give up (exit code 2).
 # failing: the exact set of check ids that must fail (info findings included). A missing or an
 # extra failure is a bug.
+# skipped: (optional) the exact set of checks that must be skipped. Given for the clean servers
+# that offer everything, so a check that silently tests nothing cannot pass for one that ran.
 servers:
   modern_minimal:
     era: modern
     failing: []
+    skipped: [MCP-CONF-005, MCP-CONF-006, MCP-DEPR-001, MCP-TRAN-002, MCP-TRAN-003, MCP-TRAN-004,
+              MCP-TRAN-005, MCP-TRAN-006, MCP-TRAN-007, MCP-TRAN-008]
+  modern_rich:
+    era: modern
+    failing: []
+    skipped: [MCP-CONF-005, MCP-CONF-006, MCP-DEPR-001, MCP-TRAN-002, MCP-TRAN-003, MCP-TRAN-004,
+              MCP-TRAN-005, MCP-TRAN-006, MCP-TRAN-007, MCP-TRAN-008]
   legacy_minimal:
     era: legacy
     failing: [MCP-DEPR-001]  # info only: it speaks only the legacy protocol
@@ -15,7 +24,7 @@ servers:
     failing: [MCP-TRAN-001]
   bad_discover:
     era: modern
-    failing: [MCP-CONF-001]
+    failing: [MCP-CONF-001, MCP-CONF-003]  # one defect: CONF-003 sees the discover reply too
   no_result_type:
     era: modern
     failing: [MCP-CONF-003]
@@ -65,6 +74,12 @@ servers:
     transport: http
     era: modern
     failing: []
+    skipped: [MCP-CONF-005, MCP-CONF-006, MCP-DEPR-001, MCP-TRAN-001, MCP-TRAN-008, MCP-TRAN-009]
+  http_sse_minimal:
+    transport: http
+    era: modern
+    failing: []
+    skipped: [MCP-CONF-005, MCP-CONF-006, MCP-DEPR-001, MCP-TRAN-001, MCP-TRAN-008, MCP-TRAN-009]
   http_no_header_check:
     transport: http
     era: modern

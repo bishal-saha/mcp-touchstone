@@ -55,6 +55,7 @@ class Report:
     outcomes: list[Outcome]
     calls: dict[str, int]
     stderr_tail: str = ""
+    official_ran: bool = False
 
     def findings(self) -> list[Finding]:
         return [finding for outcome in self.outcomes for finding in outcome.findings]
@@ -130,6 +131,7 @@ async def run_target(
         outcomes=outcomes,
         calls=dict(conn.calls),
         stderr_tail=_stderr(conn),
+        official_ran=official is not None and target.url is not None,
     )
 
 

@@ -119,5 +119,5 @@ async def test_error_shape() -> None:
 
 async def test_tool_order_skipped_without_tools_capability() -> None:
     outcome = await run_one(ctx(), DeterministicToolOrder)
-    assert outcome.status is Status.PASSED
-    assert outcome.findings == []
+    assert outcome.status is Status.SKIPPED
+    assert outcome.reason == "the server has no tools"

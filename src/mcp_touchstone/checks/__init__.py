@@ -63,6 +63,14 @@ class Outcome:
     reason: str = ""
 
 
+class NotApplicable(Exception):
+    """Raised by a check that has nothing to test on this server; the outcome is SKIPPED.
+
+    A check must never report PASSED when it did not test anything: a green result for a test that
+    never ran is false assurance.
+    """
+
+
 @dataclass
 class Context:
     """Everything a check may look at."""
@@ -139,6 +147,10 @@ async def run_checks(
         else:
             try:
                 outcome.findings = await check().run(ctx)
+            except NotApplicable as skip:
+                outcome.status, outcome.reason = Status.SKIPPED, str(skip)
+                outcomes.append(outcome)
+                continue
             except Exception as exc:  # a broken check must not stop the run
                 outcome.status, outcome.reason = Status.ERROR, f"{type(exc).__name__}: {exc}"
             else:

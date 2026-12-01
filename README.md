@@ -21,6 +21,10 @@ uv run mcp-touchstone checks
 uv run mcp-touchstone run --url http://127.0.0.1:8000/mcp --with-official --i-own-this-server
 ```
 
+Official-suite failures are reported as `medium` at most (`info` for scenarios the official suite
+does not score), because some of its scenarios expect the SDKs' test fixture rather than a real
+server. Use `--fail-on medium` to make them fail a build.
+
 Every check is documented, with the spec rule it enforces and why it matters, in
 [`docs/checks/`](docs/checks/README.md).
 

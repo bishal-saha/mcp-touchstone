@@ -73,7 +73,7 @@ def render_terminal(report: Report, console: Console) -> None:
             console.print(Text(f"  \u2022 {safe_text(note)}"))
 
     _render_outcomes(console, report.outcomes)
-    _render_calls(console, report.calls)
+    _render_calls(console, report.calls, official_ran=report.official_ran)
     _render_summary(console, report)
 
 
@@ -115,13 +115,23 @@ def _render_outcomes(console: Console, outcomes: list[Outcome]) -> None:
                     console.print(Text(f"          │ {evidence}", style="dim"))
 
 
-def _render_calls(console: Console, calls: dict[str, int]) -> None:
+def _render_calls(console: Console, calls: dict[str, int], *, official_ran: bool = False) -> None:
     made = ", ".join(f"{method} x{count}" for method, count in sorted(calls.items()))
-    line = Text("\nCalls made: ", style="bold")
+    line = Text("\nCalls made by mcp-touchstone: ", style="bold")
     line.append(made or "none")
     if not any(method in calls for method in _TOOL_METHODS):
         line.append("  (no tools were called)", style="dim")
     console.print(line)
+    if official_ran:
+        console.print(
+            Text(
+                "The official suite also ran and called the server's tools. Some of its scenarios "
+                'expect the SDKs\' test fixture (the "everything server"); a real server can fail '
+                "those without a defect. Official failures are medium at most, info when the suite "
+                "does not score them.",
+                style="yellow",
+            )
+        )
 
 
 def _render_summary(console: Console, report: Report) -> None:

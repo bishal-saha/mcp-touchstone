@@ -41,7 +41,7 @@ async def test_negotiation_records_whether_modern_was_probed() -> None:
 
 
 async def test_legacy_only_is_silent_when_legacy_was_forced() -> None:
-    assert (await one(legacy_ctx(probed_modern=False), LegacyOnly)).status is Status.PASSED
+    assert (await one(legacy_ctx(probed_modern=False), LegacyOnly)).status is Status.SKIPPED
     probed = await one(legacy_ctx(probed_modern=True), LegacyOnly)
     assert probed.status is Status.FAILED
     assert probed.findings[0].severity.label == "info"

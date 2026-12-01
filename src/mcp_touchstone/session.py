@@ -208,12 +208,15 @@ async def negotiate(
 ) -> Session:
     evidence: list[str] = []
     if profile != "legacy":
-        modern = await _try_modern(conn, timeout, evidence)
+        trail: list[Exchange] = []
+        modern = await _try_modern(conn, timeout, evidence, trail)
         if modern is not None:
             if isinstance(conn, HttpConnection):
                 conn.track_sessions = False
                 conn.session_id = None
-            return Session(conn, modern, timeout=timeout)
+            session = Session(conn, modern, timeout=timeout)
+            session.history.extend(trail)  # checks see the discover replies too
+            return session
         if profile == "modern":
             raise NegotiationError("the server does not speak a modern MCP version", evidence)
     legacy = await _initialize(conn, timeout, evidence)
@@ -227,13 +230,18 @@ async def _discover(conn: Connection, version: str, timeout: float) -> Reply:
     return await conn.request("server/discover", params, timeout=timeout, headers=headers)
 
 
-async def _try_modern(conn: Connection, timeout: float, evidence: list[str]) -> Negotiation | None:
+async def _try_modern(
+    conn: Connection, timeout: float, evidence: list[str], trail: list[Exchange]
+) -> Negotiation | None:
     version = protocol.LATEST_MODERN
     tried: set[str] = set()
     while version not in tried:
         tried.add(version)
         try:
             reply = await _discover(conn, version, timeout)
+            trail.append(
+                Exchange("server/discover", {"_meta": protocol.modern_meta(version)}, reply)
+            )
         except RequestTimeout:
             evidence.append(
                 f"server/discover at {version}: no reply within {timeout:g} s, so the server is "

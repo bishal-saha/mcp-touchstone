@@ -8,7 +8,7 @@ Spec references are relative to https://modelcontextprotocol.io/specification/20
 | [MCP-CONF-001](MCP-CONF-001.md) | server/discover result is complete | high | modern |
 | [MCP-CONF-002](MCP-CONF-002.md) | unknown protocol version is refused with -32022 | high | modern |
 | [MCP-CONF-003](MCP-CONF-003.md) | every result carries resultType | high | modern |
-| [MCP-CONF-004](MCP-CONF-004.md) | list results carry valid cache hints | high | modern |
+| [MCP-CONF-004](MCP-CONF-004.md) | cacheable results carry valid cache hints | high | modern |
 | [MCP-CONF-005](MCP-CONF-005.md) | initialize result is complete | high | legacy |
 | [MCP-CONF-006](MCP-CONF-006.md) | ping is answered with an empty result | high | legacy |
 | [MCP-CONF-007](MCP-CONF-007.md) | unknown method is answered with -32601 | high | legacy, modern |

@@ -142,13 +142,15 @@ def serve_http(
     session_id: str | None = None,
     legacy: bool = False,
     notification_status: int = 202,
+    sse: bool = False,
     **options: Any,
 ) -> None:
     """Serve MCP over Streamable HTTP on 127.0.0.1:<--port> (JSON responses only).
 
     Modern (default): validates the request headers, refuses unknown versions with 400 + -32022,
     unknown methods with 404 + -32601. ``legacy``: 2025-11-25 rules (no header validation; a
-    session id from ``initialize``). The other flags exist to plant one defect each.
+    session id from ``initialize``). ``sse`` answers requests as a one-event SSE stream instead of
+    JSON. The other flags exist to plant one defect each.
     """
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, required=True)
@@ -200,7 +202,28 @@ def serve_http(
             status = {-32022: 400, -32020: 400, -32021: 400}.get(code, 200)
             if code == -32601 and not legacy:
                 status = 404
-            self.send(status, response, extra)
+            if sse and status == 200:
+                self.send_sse(response, extra)
+            else:
+                self.send(status, response, extra)
+
+        def send_sse(self, body: dict[str, Any], extra: dict[str, str]) -> None:
+            progress = {
+                "jsonrpc": "2.0",
+                "method": "notifications/progress",
+                "params": {"progressToken": "t", "progress": 1},
+            }
+            data = (
+                f"event: message\ndata: {json.dumps(progress)}\n\n"
+                f"event: message\ndata: {json.dumps(body)}\n\n"
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(data)))
+            for key, value in extra.items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(data)
 
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 

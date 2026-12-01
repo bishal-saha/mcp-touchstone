@@ -12,7 +12,8 @@ import re
 from typing import Any
 
 from mcp_touchstone.checks import Check, Context, Finding, NotApplicable, Severity, register
-from mcp_touchstone.schemas import dialect_problem, required_names, root_properties
+from mcp_touchstone.protocol import Era
+from mcp_touchstone.schemas import dialect_problem, required_names, root_properties, walk
 
 MAX_LISTED = 5
 
@@ -471,4 +472,105 @@ class TypesOutsideBranches(Check):
                         f"{label}: {key} branch(es) {typed} carry more than presence "
                         "rules (move properties and types to the root)"
                     )
+        return capped(self, problems)
+
+
+_TOKEN = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")  # RFC 9110 tchar
+_HEADER_TYPES = ("integer", "string", "boolean")
+_SENSITIVE = re.compile(
+    r"pass(word|wd)?|secret|token|api[_-]?key|credential|auth|session|cookie|ssn|e-?mail|phone|"
+    r"card|iban",
+    re.I,
+)
+
+
+def header_annotations(schema: Any) -> list[tuple[str, dict[str, Any], bool]]:
+    """(path, subschema, statically_reachable) for every subschema carrying ``x-mcp-header``."""
+    return [(path, sub, static) for path, sub, static in walk(schema) if "x-mcp-header" in sub]
+
+
+@register
+class McpHeaderValid(Check):
+    """``x-mcp-header`` annotations follow the spec's rules.
+
+    ``x-mcp-header`` mirrors a tool argument into an ``Mcp-Param-*`` HTTP header so gateways can
+    route on it. Its value MUST be a non-empty HTTP token, unique (ignoring case) within the
+    schema, on an integer, string or boolean parameter (never ``number``) that is reachable from
+    the root through ``properties`` only. Clients on Streamable HTTP MUST drop a tool whose
+    annotation breaks any rule, so the tool silently disappears for them.
+    """
+
+    id = "MCP-SCHM-004"
+    title = "x-mcp-header annotations are valid"
+    suite = "schema"
+    severity = Severity.HIGH
+    spec_ref = "server/tools#x-mcp-header; basic/transports/streamable-http#custom-headers"
+    eras = frozenset({Era.MODERN})
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        problems: list[str] = []
+        annotated = False
+        for label, tool in tools_of(ctx):
+            seen: dict[str, str] = {}
+            for path, sub, static in header_annotations(tool.get("inputSchema")):
+                annotated = True
+                where = f"{label} at {path or '/'}"
+                value = sub["x-mcp-header"]
+                if not isinstance(value, str) or not _TOKEN.fullmatch(value):
+                    problems.append(
+                        f"{where}: x-mcp-header {value!r} is not a valid header name token"
+                    )
+                elif value.lower() in seen:
+                    problems.append(
+                        f"{where}: x-mcp-header {value!r} repeats "
+                        f"{seen[value.lower()]!r} (names are case-insensitive)"
+                    )
+                else:
+                    seen[value.lower()] = value
+                if sub.get("type") not in _HEADER_TYPES:
+                    problems.append(
+                        f"{where}: x-mcp-header needs type integer, string or "
+                        f"boolean, not {sub.get('type')!r}"
+                    )
+                if not static:
+                    problems.append(
+                        f"{where}: x-mcp-header must be reachable through "
+                        "properties only (not items, oneOf, $ref, ...)"
+                    )
+        if not annotated:
+            raise NotApplicable("no tool uses x-mcp-header")
+        return capped(self, problems)
+
+
+@register
+class NoSecretsInHeaders(Check):
+    """Sensitive parameters are not mirrored into HTTP headers.
+
+    ``x-mcp-header`` copies an argument into a header that every proxy, load balancer and log
+    along the way can see. The spec says servers SHOULD NOT mark passwords, API keys, tokens or
+    personal data this way. Heuristic on the parameter and header names.
+    """
+
+    id = "MCP-SCHM-005"
+    title = "no sensitive parameters in x-mcp-header"
+    suite = "schema"
+    severity = Severity.MEDIUM
+    spec_ref = "server/tools#x-mcp-header (warning on sensitive parameters)"
+    eras = frozenset({Era.MODERN})
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        problems: list[str] = []
+        annotated = False
+        for label, tool in tools_of(ctx):
+            for path, sub, _ in header_annotations(tool.get("inputSchema")):
+                annotated = True
+                name = path.rsplit("/", 1)[-1]
+                header = str(sub.get("x-mcp-header"))
+                if _SENSITIVE.search(name) or _SENSITIVE.search(header):
+                    problems.append(
+                        f"{label}: parameter {name!r} looks sensitive but is mirrored "
+                        f"into header Mcp-Param-{header}"
+                    )
+        if not annotated:
+            raise NotApplicable("no tool uses x-mcp-header")
         return capped(self, problems)

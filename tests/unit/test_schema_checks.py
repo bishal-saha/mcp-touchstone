@@ -258,3 +258,63 @@ async def test_schm_007_presence_only_branches_are_fine() -> None:
     assert (await outcome("MCP-SCHM-007", [tool(inputSchema=schema)])).status is Status.PASSED
     typed = {"type": "object", "anyOf": [{"type": "object", "required": ["x"]}]}
     assert (await outcome("MCP-SCHM-007", [tool(inputSchema=typed)])).status is Status.FAILED
+
+
+# -- p3-s05 ----------------------------------------------------------------------------------------
+
+
+def with_headers(**properties: Any) -> dict[str, Any]:
+    return tool(inputSchema={"type": "object", "properties": properties})
+
+
+async def test_schm_004_rules() -> None:
+    findings = (
+        await outcome(
+            "MCP-SCHM-004",
+            [
+                with_headers(
+                    a={"type": "string", "x-mcp-header": "Region"},
+                    b={"type": "string", "x-mcp-header": "region"},
+                    c={"type": "number", "x-mcp-header": "Score"},
+                    d={"type": "string", "x-mcp-header": ""},
+                    e={
+                        "type": "object",
+                        "properties": {"f": {"type": "boolean", "x-mcp-header": "Flag"}},
+                    },
+                )
+            ],
+        )
+    ).findings
+    messages = [f.message for f in findings]
+    assert any("repeats 'Region'" in m for m in messages)
+    assert any("not 'number'" in m for m in messages)
+    assert any("'' is not a valid header name token" in m for m in messages)
+    assert not any("/properties/e/properties/f" in m for m in messages)  # nested properties: fine
+
+
+async def test_schm_004_unreachable() -> None:
+    schema = {"type": "object", "$defs": {"x": {"type": "string", "x-mcp-header": "X"}}}
+    [finding] = (await outcome("MCP-SCHM-004", [tool(inputSchema=schema)])).findings
+    assert "reachable through properties only" in finding.message
+
+
+async def test_schm_004_and_005_skip_without_headers_and_on_legacy() -> None:
+    assert (await outcome("MCP-SCHM-004", [tool()])).status is Status.SKIPPED
+    legacy = await outcome(
+        "MCP-SCHM-005", [with_headers(t={"type": "string", "x-mcp-header": "Token"})], Era.LEGACY
+    )
+    assert legacy.status is Status.SKIPPED
+
+
+async def test_schm_005_sensitive_names() -> None:
+    result = await outcome(
+        "MCP-SCHM-005",
+        [
+            with_headers(
+                city={"type": "string", "x-mcp-header": "City"},
+                password={"type": "string", "x-mcp-header": "Pw"},
+                x={"type": "string", "x-mcp-header": "Auth-Token"},
+            )
+        ],
+    )
+    assert len(result.findings) == 2

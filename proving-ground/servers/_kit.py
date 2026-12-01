@@ -70,9 +70,20 @@ def answer(
     Unknown methods get -32601 (or go to ``fallback``). These servers never paginate, so any cursor
     on a ``*/list`` request is invalid (-32602) unless ``accept_cursors`` is set.
     """
+    invalid = {
+        "jsonrpc": "2.0",
+        "id": None,
+        "error": {"code": -32600, "message": "Invalid Request"},
+    }
+    if not isinstance(message, dict):
+        return invalid  # a batch, null, a number: not a request
     if "id" not in message:  # notifications need no answer
         return None
+    if not isinstance(message["id"], (str, int)) or not isinstance(message.get("method"), str):
+        return invalid
     method, params = message.get("method"), message.get("params") or {}
+    if not isinstance(params, dict):
+        params = {}
     handler = handlers.get(method, fallback)
     try:
         if handler is None:
@@ -107,6 +118,7 @@ def serve(handlers: dict[str, Handler], **options: Any) -> None:
 # -- Streamable HTTP ---------------------------------------------------------------------------
 
 NAMED = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
+PARSE_ERROR_HOOK: Callable[[bytes], tuple[int, str]] | None = None
 
 
 def decode_header(value: str) -> str:
@@ -173,6 +185,14 @@ def serve_http(
             self.end_headers()
             self.wfile.write(data)
 
+        def send_text(self, status: int, text: str) -> None:
+            data = text.encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
         def do_GET(self) -> None:
             self.send(get_status, None, {})
 
@@ -184,7 +204,15 @@ def serve_http(
             try:
                 message = json.loads(raw)
             except ValueError:
+                if PARSE_ERROR_HOOK is not None:  # lets one server plant a bad parse-error answer
+                    status, text = PARSE_ERROR_HOOK(raw)
+                    self.send_text(status, text)
+                    return
                 error = {"code": -32700, "message": "Parse error"}
+                self.send(400, {"jsonrpc": "2.0", "id": None, "error": error}, {})
+                return
+            if not isinstance(message, dict):
+                error = {"code": -32600, "message": "Invalid Request"}
                 self.send(400, {"jsonrpc": "2.0", "id": None, "error": error}, {})
                 return
             extra = {"Mcp-Session-Id": session_id} if session_id else {}

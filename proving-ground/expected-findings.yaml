@@ -144,6 +144,13 @@ servers:
   secret_in_header:
     era: modern
     failing: [MCP-SCHM-005]
+  dies_on_garbage:
+    era: modern
+    failing: [MCP-ROB-001]
+  http_500_on_garbage:
+    transport: http
+    era: modern
+    failing: [MCP-ROB-001]
   silent:
     era: negotiation_error
     failing: []

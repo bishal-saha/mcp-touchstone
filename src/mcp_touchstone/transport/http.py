@@ -255,6 +255,24 @@ class HttpConnection:
                 handle(payload)
         return final, notifications, clip(text), size
 
+    async def post_raw(
+        self, body: bytes, *, headers: Mapping[str, str] | None = None, timeout: float = 10.0
+    ) -> tuple[int, str]:
+        """POST bytes exactly as given (robustness checks send broken JSON); (status, body)."""
+        if self._client is None:
+            raise TransportError("connection is not open")
+        self.calls["HTTP POST (raw)"] += 1
+        try:
+            with anyio.fail_after(timeout):
+                response = await self._client.post(
+                    self.url, content=body, headers=self._headers(headers), timeout=timeout
+                )
+        except (TimeoutError, httpx.TimeoutException):
+            raise RequestTimeout(f"raw POST: no answer within {timeout:g} s") from None
+        except httpx.HTTPError as exc:
+            raise TransportError(f"raw POST: {exc.__class__.__name__}: {exc}") from exc
+        return response.status_code, response.text[:RAW_LIMIT]
+
     async def http_get(self, *, timeout: float = 10.0) -> int:
         """Send a bare GET to the MCP endpoint and return the status (2026-07-28 expects 405)."""
         if self._client is None:

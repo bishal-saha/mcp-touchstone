@@ -21,6 +21,7 @@ Spec references are relative to https://modelcontextprotocol.io/specification/20
 | [MCP-CONF-015](MCP-CONF-015.md) | error replies are well formed | high | legacy, modern |
 | [MCP-DEPR-001](MCP-DEPR-001.md) | server supports the current protocol version | info | legacy |
 | [MCP-DEPR-002](MCP-DEPR-002.md) | no deprecated logging capability | info | modern |
+| [MCP-ROB-001](MCP-ROB-001.md) | survives malformed messages | high | legacy, modern |
 | [MCP-SCHM-001](MCP-SCHM-001.md) | inputSchema root is type "object" | high | legacy, modern |
 | [MCP-SCHM-002](MCP-SCHM-002.md) | tool schemas are valid JSON Schema | high | legacy, modern |
 | [MCP-SCHM-003](MCP-SCHM-003.md) | tool names use the recommended format | medium | legacy, modern |

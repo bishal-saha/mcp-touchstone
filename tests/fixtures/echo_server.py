@@ -167,7 +167,22 @@ def main() -> None:
 
     first = True
     for line in sys.stdin:
-        msg = json.loads(line)
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            send(
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+            )
+            continue
+        if not isinstance(msg, dict) or not isinstance(msg.get("method", ""), str):
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32600, "message": "Invalid Request"},
+                }
+            )
+            continue
         if first and msg.get("id") is not None:
             first = False
             if args.server_request:

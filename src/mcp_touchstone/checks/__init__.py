@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
+from pathlib import Path
 from typing import ClassVar
 
 from mcp_touchstone.inventory import Inventory
@@ -83,6 +84,7 @@ class Context:
     # Opens a second, independent session to the same server (MCP-SEC-003); None in unit tests.
     reconnect: Callable[[], AbstractAsyncContextManager[Session]] | None = None
     judge: Judge | None = None  # decides weak MCP-SEC-001 signals (--judge)
+    pins: Path | None = None  # trust-on-first-use tool pins (MCP-SEC-003, --pins)
 
 
 class Check(ABC):

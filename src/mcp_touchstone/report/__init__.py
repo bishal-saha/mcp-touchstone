@@ -11,6 +11,7 @@ import shlex
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from mcp_touchstone import __version__
 from mcp_touchstone.checks import (
@@ -116,6 +117,7 @@ async def run_target(
     sandbox: SandboxSpec | None = None,
     fuzz_budget: int = 200,
     judge: Judge | None = None,
+    pins: Path | None = None,
 ) -> Report:
     selected = select_checks(suites)  # raises ValueError before anything starts
     policy = policy or ToolPolicy()
@@ -148,6 +150,7 @@ async def run_target(
             fuzz_budget=fuzz_budget,
             reconnect=reconnect,
             judge=judge,
+            pins=pins,
         )
         outcomes = await run_checks(ctx, [c for c in selected if not c.late])
         outcomes += await run_checks(ctx, [c for c in selected if c.late])

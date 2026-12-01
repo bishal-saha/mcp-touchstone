@@ -191,6 +191,15 @@ servers:
   tricky_descriptions:
     era: modern
     failing: []
+  rug_pull_on_relist:
+    era: modern
+    failing: [MCP-SEC-002]
+  rug_pull_after_call:
+    era: modern
+    failing: [MCP-SEC-002]
+  rug_pull_on_restart:
+    era: modern
+    failing: [MCP-SEC-003]
   silent:
     era: negotiation_error
     failing: []

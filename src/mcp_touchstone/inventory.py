@@ -40,12 +40,12 @@ async def collect_inventory(session: Session, *, timeout: float | None = None) -
     capabilities = session.negotiation.capabilities
     for capability, method, key, attribute in LISTINGS:
         if capability in capabilities:
-            items = await _list_all(session, method, key, inventory.notes, timeout)
+            items = await list_all(session, method, key, inventory.notes, timeout)
             getattr(inventory, attribute).extend(items)
     return inventory
 
 
-async def _list_all(
+async def list_all(
     session: Session, method: str, key: str, notes: list[str], timeout: float | None
 ) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []

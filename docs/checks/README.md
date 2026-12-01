@@ -41,6 +41,8 @@ Spec references are relative to https://modelcontextprotocol.io/specification/20
 | [MCP-SCHM-012](MCP-SCHM-012.md) | listed choices are declared as an enum | low | legacy, modern |
 | [MCP-SCHM-013](MCP-SCHM-013.md) | required parameters are declared consistently | medium | legacy, modern |
 | [MCP-SEC-001](MCP-SEC-001.md) | no hidden instructions in tool metadata | high | legacy, modern |
+| [MCP-SEC-002](MCP-SEC-002.md) | tools do not change within a session | high | legacy, modern |
+| [MCP-SEC-003](MCP-SEC-003.md) | tools are the same after a reconnect (and match the pins) | high | legacy, modern |
 | [MCP-TRAN-001](MCP-TRAN-001.md) | stdout carries only MCP messages | high | legacy, modern |
 | [MCP-TRAN-002](MCP-TRAN-002.md) | Mcp-Method header must match the body | high | modern |
 | [MCP-TRAN-003](MCP-TRAN-003.md) | MCP-Protocol-Version header is required | high | modern |

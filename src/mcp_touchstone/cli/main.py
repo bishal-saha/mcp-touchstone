@@ -159,6 +159,13 @@ def run(
     judge_budget_usd: Annotated[
         float, typer.Option(min=0.0, help="Hard cap in US dollars for --judge claude per run.")
     ] = DEFAULT_BUDGET_USD,
+    pins: Annotated[
+        Path | None,
+        typer.Option(
+            help="Pin file for tool definitions: written on the first run, compared on later "
+            "runs (MCP-SEC-003). Delete it to accept new definitions."
+        ),
+    ] = None,
     header: Annotated[
         list[str] | None,
         typer.Option(
@@ -227,6 +234,7 @@ def run(
                 sandbox=sandbox,
                 fuzz_budget=fuzz_budget,
                 judge=chosen_judge,
+                pins=pins,
             )
         )
     except RunFailed as exc:

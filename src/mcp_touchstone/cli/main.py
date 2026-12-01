@@ -1,0 +1,103 @@
+"""The ``mcp-touchstone`` command (alias ``touchstone``).
+
+Exit codes: 0 = no finding at or above ``--fail-on``; 1 = at least one; 2 = the run could not get
+as far as the checks (bad arguments, server would not start, no MCP era agreed).
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Annotated
+
+import anyio
+import typer
+from rich.console import Console
+from rich.text import Text
+
+from mcp_touchstone import __version__
+from mcp_touchstone.checks import Severity, all_checks
+from mcp_touchstone.report import RunFailed, Target, run_target
+from mcp_touchstone.report.terminal import render_terminal, safe_text
+
+app = typer.Typer(
+    no_args_is_help=True,
+    add_completion=False,
+    help="Conformance, robustness and security tests for MCP servers.",
+)
+
+
+class ProfileChoice(StrEnum):
+    auto = "auto"
+    modern = "modern"
+    legacy = "legacy"
+
+
+class SeverityChoice(StrEnum):
+    info = "info"
+    low = "low"
+    medium = "medium"
+    high = "high"
+    critical = "critical"
+
+
+def _version(value: bool) -> None:
+    if value:
+        typer.echo(f"mcp-touchstone {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def main(
+    version: Annotated[
+        bool,
+        typer.Option("--version", callback=_version, is_eager=True, help="Show the version."),
+    ] = False,
+) -> None:
+    """Conformance, robustness and security tests for MCP servers."""
+
+
+@app.command()
+def run(
+    command: Annotated[
+        list[str] | None,
+        typer.Argument(help="Command that starts a stdio server; put it after --"),
+    ] = None,
+    url: Annotated[str | None, typer.Option(help="URL of a Streamable HTTP server.")] = None,
+    profile: Annotated[
+        ProfileChoice, typer.Option(help="Spec era: detect it, or force modern or legacy.")
+    ] = ProfileChoice.auto,
+    timeout: Annotated[float, typer.Option(min=0.1, help="Seconds to wait for each reply.")] = 10.0,
+    fail_on: Annotated[
+        SeverityChoice, typer.Option(help="Exit 1 if any finding is at least this severe.")
+    ] = SeverityChoice.high,
+) -> None:
+    """Test one MCP server: `mcp-touchstone run -- npx my-server` or `--url http://.../mcp`."""
+    console = Console(highlight=False)
+    if bool(command) == bool(url):
+        console.print("Give either a command after -- or --url, not both and not neither.")
+        raise typer.Exit(2)
+    target = Target(command=list(command)) if command else Target(url=url)
+    try:
+        report = anyio.run(lambda: run_target(target, profile=profile.value, timeout=timeout))
+    except RunFailed as exc:
+        console.print(
+            Text(f"Could not test {target.describe()}: {safe_text(exc)}", style="bold red")
+        )
+        for line in exc.evidence:
+            console.print(Text(f"  • {safe_text(line)}"))
+        if exc.stderr_tail.strip():
+            console.print(Text("Last lines the server wrote to stderr:", style="bold"))
+            for line in exc.stderr_tail.strip().splitlines()[-10:]:
+                console.print(Text(f"  │ {safe_text(line)}", style="dim"))
+        raise typer.Exit(2) from None
+    render_terminal(report, console)
+    raise typer.Exit(report.exit_code(Severity[fail_on.value.upper()]))
+
+
+@app.command("checks")
+def list_checks() -> None:
+    """List every check with its id, eras and severity."""
+    console = Console(highlight=False)
+    for check in all_checks():
+        eras = "+".join(sorted(era.value for era in check.eras))
+        console.print(f"{check.id}  {check.severity.label:<8}  {eras:<13}  {check.title}")

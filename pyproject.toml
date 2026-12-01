@@ -10,7 +10,12 @@ authors = [{ name = "Bishal Saha" }]
 dependencies = [
     "anyio>=4.16.0",
     "httpx>=0.29.0",
+    "typer>=0.29.3",
 ]
+
+[project.scripts]
+mcp-touchstone = "mcp_touchstone.cli.main:app"
+touchstone = "mcp_touchstone.cli.main:app"
 
 [build-system]
 requires = ["hatchling"]

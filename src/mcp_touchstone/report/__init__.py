@@ -1,0 +1,102 @@
+"""One run against one server, and the plain-data report it produces.
+
+``run_target`` does the whole job: connect, agree the era, list what the server offers, run every
+applicable check, close. The ``Report`` is pure data, so the terminal renderer and later the JSON,
+SARIF and JUnit writers all start from the same object.
+"""
+
+from __future__ import annotations
+
+import shlex
+from contextlib import AsyncExitStack
+from dataclasses import dataclass, field
+
+from mcp_touchstone import __version__
+from mcp_touchstone.checks import Context, Finding, Outcome, Severity, all_checks, run_checks
+from mcp_touchstone.inventory import Inventory, collect_inventory
+from mcp_touchstone.session import Negotiation, NegotiationError, Profile, negotiate
+from mcp_touchstone.transport import Connection, TransportError
+from mcp_touchstone.transport.http import HttpConnection
+from mcp_touchstone.transport.stdio import StdioConnection
+
+
+@dataclass(frozen=True)
+class Target:
+    """A server to test: a command to start (stdio) or a URL (Streamable HTTP)."""
+
+    command: list[str] | None = None
+    url: str | None = None
+
+    def __post_init__(self) -> None:
+        if (self.command is None) == (self.url is None):
+            raise ValueError("give either a command or a URL")
+
+    def describe(self) -> str:
+        return self.url if self.url is not None else shlex.join(self.command or [])
+
+
+@dataclass
+class Report:
+    tool_version: str
+    target: str
+    transport: str
+    negotiation: Negotiation
+    inventory: Inventory
+    outcomes: list[Outcome]
+    calls: dict[str, int]
+    stderr_tail: str = ""
+
+    def findings(self) -> list[Finding]:
+        return [finding for outcome in self.outcomes for finding in outcome.findings]
+
+    def worst_severity(self) -> Severity | None:
+        return max((finding.severity for finding in self.findings()), default=None)
+
+    def exit_code(self, fail_on: Severity) -> int:
+        worst = self.worst_severity()
+        return 1 if worst is not None and worst >= fail_on else 0
+
+
+@dataclass
+class RunFailed(Exception):
+    """The run could not get as far as the checks (exit code 2)."""
+
+    message: str
+    evidence: list[str] = field(default_factory=list)
+    stderr_tail: str = ""
+
+    def __str__(self) -> str:
+        return self.message
+
+
+async def run_target(target: Target, *, profile: Profile = "auto", timeout: float = 10.0) -> Report:
+    conn: Connection
+    if target.command is not None:
+        conn = StdioConnection(target.command)
+    else:
+        conn = HttpConnection(target.url or "")
+    async with AsyncExitStack() as stack:
+        try:
+            await stack.enter_async_context(conn)
+            session = await negotiate(conn, profile=profile, timeout=timeout)
+        except NegotiationError as exc:
+            raise RunFailed(str(exc), exc.evidence, _stderr(conn)) from exc
+        except TransportError as exc:
+            raise RunFailed(str(exc), [], _stderr(conn)) from exc
+        inventory = await collect_inventory(session, timeout=timeout)
+        outcomes = await run_checks(Context(session=session, inventory=inventory), all_checks())
+    return Report(
+        tool_version=__version__,
+        target=target.describe(),
+        transport=conn.kind,
+        negotiation=session.negotiation,
+        inventory=inventory,
+        outcomes=outcomes,
+        calls=dict(conn.calls),
+        stderr_tail=_stderr(conn),
+    )
+
+
+def _stderr(conn: Connection) -> str:
+    tail = getattr(conn, "stderr_tail", "")
+    return tail if isinstance(tail, str) else ""

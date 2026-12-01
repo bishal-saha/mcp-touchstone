@@ -29,10 +29,14 @@ class StdoutOnlyMessages(Check):
             return []
         lines = "\n".join(_clip(message.raw) for message in noise[:3])
         count = len(noise)
-        what = "1 line that is" if count == 1 else f"{count} lines that are"
+        what = (
+            "1 line that is not an MCP message"
+            if count == 1
+            else (f"{count} lines that are not MCP messages")
+        )
         return [
             self.finding(
-                f"the server wrote {what} not MCP messages to stdout; write logs to stderr",
+                f"the server wrote {what} to stdout; write logs to stderr",
                 evidence=lines,
             )
         ]

@@ -1,0 +1,130 @@
+"""Print a report for people.
+
+Everything that came from the server (names, descriptions, evidence) is untrusted: it goes through
+``safe_text`` and is printed as plain ``Text``, so neither Rich markup like ``[red]`` nor terminal
+escape codes inside a tool description can change what the reader sees.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from typing import Any
+
+from rich.console import Console
+from rich.text import Text
+
+from mcp_touchstone.checks import Outcome, Severity, Status
+from mcp_touchstone.report import Report
+
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+_MARK = {Status.PASSED: "✔", Status.FAILED: "✘", Status.SKIPPED: "-", Status.ERROR: "!"}
+_STYLE = {
+    Status.PASSED: "green",
+    Status.FAILED: "red",
+    Status.SKIPPED: "dim",
+    Status.ERROR: "yellow",
+}
+_TOOL_METHODS = ("tools/call",)
+
+
+def safe_text(value: object) -> str:
+    """Replace control characters (escape codes, bells, ...) except tab and newline."""
+    return _CONTROL.sub("�", str(value))
+
+
+def _first_line(value: object) -> str:
+    text = safe_text(value).strip()
+    return text.splitlines()[0] if text else ""
+
+
+def _line(label: str, value: str, style: str = "") -> Text:
+    text = Text(f"{label:<10} ", style="bold")
+    text.append(value, style=style)
+    return text
+
+
+def render_terminal(report: Report, console: Console) -> None:
+    n = report.negotiation
+    console.print(Text(f"MCP Touchstone {report.tool_version}", style="bold"))
+    console.print(_line("Target", f"{safe_text(report.target)}  ({report.transport})"))
+    if n.server_info:
+        name = safe_text(n.server_info.get("name", "?"))
+        version = safe_text(n.server_info.get("version", ""))
+        console.print(_line("Server", f"{name} {version}".strip()))
+    console.print(_line("Protocol", f"{n.version} ({n.era.value})"))
+    console.print(_line("Offers", ", ".join(sorted(n.capabilities)) or "nothing declared"))
+
+    console.print(Text("\nHow the version was chosen", style="bold"))
+    for line in n.evidence:
+        console.print(Text(f"  • {safe_text(line)}"))
+
+    _render_items(console, "Tools", report.inventory.tools, "name")
+    _render_items(console, "Resources", report.inventory.resources, "uri")
+    _render_items(console, "Resource templates", report.inventory.resource_templates, "uriTemplate")
+    _render_items(console, "Prompts", report.inventory.prompts, "name")
+    if report.inventory.notes:
+        console.print(Text("\nListing problems", style="bold yellow"))
+        for note in report.inventory.notes:
+            console.print(Text(f"  • {safe_text(note)}"))
+
+    _render_outcomes(console, report.outcomes)
+    _render_calls(console, report.calls)
+    _render_summary(console, report)
+
+
+def _render_items(console: Console, title: str, items: list[dict[str, Any]], key: str) -> None:
+    if not items:
+        return
+    console.print(Text(f"\n{title} ({len(items)})", style="bold"))
+    width = min(max(len(safe_text(item.get(key, "?"))) for item in items), 40)
+    for item in items:
+        name = safe_text(item.get(key, "?"))
+        line = Text(f"  {name:<{width}}  ", style="cyan")
+        line.append(_first_line(item.get("description", "")))
+        console.print(line)
+
+
+def _render_outcomes(console: Console, outcomes: list[Outcome]) -> None:
+    console.print(Text("\nChecks", style="bold"))
+    by_suite: dict[str, list[Outcome]] = defaultdict(list)
+    for outcome in outcomes:
+        by_suite[outcome.suite].append(outcome)
+    for suite in sorted(by_suite):
+        console.print(Text(f"  {suite}", style="bold"))
+        for outcome in by_suite[suite]:
+            line = Text(f"    {_MARK[outcome.status]} ", style=_STYLE[outcome.status])
+            line.append(f"{outcome.check_id}  {outcome.title}")
+            if outcome.reason:
+                line.append(f"  ({safe_text(outcome.reason)})", style="dim")
+            console.print(line)
+            for finding in outcome.findings:
+                detail = Text(f"        [{finding.severity.label}] ", style="red")
+                detail.append(safe_text(finding.message))
+                console.print(detail)
+                for evidence in safe_text(finding.evidence).splitlines():
+                    console.print(Text(f"          │ {evidence}", style="dim"))
+
+
+def _render_calls(console: Console, calls: dict[str, int]) -> None:
+    made = ", ".join(f"{method} x{count}" for method, count in sorted(calls.items()))
+    line = Text("\nCalls made: ", style="bold")
+    line.append(made or "none")
+    if not any(method in calls for method in _TOOL_METHODS):
+        line.append("  (no tools were called)", style="dim")
+    console.print(line)
+
+
+def _render_summary(console: Console, report: Report) -> None:
+    counts = {status: 0 for status in Status}
+    for outcome in report.outcomes:
+        counts[outcome.status] += 1
+    worst = report.worst_severity()
+    summary = (
+        f"{counts[Status.PASSED]} passed, {counts[Status.FAILED]} failed, "
+        f"{counts[Status.SKIPPED]} skipped, {counts[Status.ERROR]} errors"
+    )
+    if worst is not None:
+        summary += f" (worst: {worst.label})"
+    style = "red" if worst is not None and worst >= Severity.HIGH else "green"
+    console.print(Text(f"Result: {summary}", style=f"bold {style}"))

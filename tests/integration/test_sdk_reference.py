@@ -1,0 +1,89 @@
+"""The official MCP Python SDK (mcp 2.3.0, dual-era) as the real-world reference server."""
+
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import httpx
+import pytest
+
+from mcp_touchstone.checks import Status
+from mcp_touchstone.protocol import Era
+from mcp_touchstone.report import Report, Target, run_target
+
+pytestmark = [pytest.mark.integration, pytest.mark.anyio]
+
+SERVER = str(Path(__file__).with_name("sdk_server.py"))
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@pytest.fixture(scope="module")
+def http_url() -> Iterator[str]:
+    port = free_port()
+    process = subprocess.Popen(  # noqa: S603 - fixed command, test only
+        [sys.executable, SERVER, "http", str(port)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    url = f"http://127.0.0.1:{port}/mcp"
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            try:
+                httpx.get(url, timeout=0.5)
+                break
+            except httpx.TransportError:
+                time.sleep(0.2)
+        else:
+            pytest.fail("SDK HTTP server did not start")
+        yield url
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
+
+
+def assert_inventory(report: Report) -> None:
+    assert report.negotiation.server_info is not None
+    assert report.negotiation.server_info["name"] == "touchstone-sdk-reference"
+    assert [t["name"] for t in report.inventory.tools] == ["get_weather"]
+    assert [p["name"] for p in report.inventory.prompts] == ["forecast_prompt"]
+    assert report.inventory.notes == []
+    assert all(o.status in (Status.PASSED, Status.SKIPPED) for o in report.outcomes)
+    assert "tools/call" not in report.calls
+
+
+async def test_stdio_auto_is_modern() -> None:
+    report = await run_target(Target(command=[sys.executable, SERVER]), timeout=15)
+    assert (report.negotiation.era, report.negotiation.version) == (Era.MODERN, "2026-07-28")
+    assert_inventory(report)
+    statuses = {o.check_id: o.status for o in report.outcomes}
+    assert statuses["MCP-CONF-001"] is Status.PASSED
+
+
+async def test_stdio_legacy_profile() -> None:
+    report = await run_target(
+        Target(command=[sys.executable, SERVER]), profile="legacy", timeout=15
+    )
+    assert (report.negotiation.era, report.negotiation.version) == (Era.LEGACY, "2025-11-25")
+    assert_inventory(report)
+
+
+async def test_http_auto_is_modern(http_url: str) -> None:
+    report = await run_target(Target(url=http_url), timeout=15)
+    assert report.negotiation.era is Era.MODERN
+    assert_inventory(report)
+
+
+async def test_http_legacy_profile(http_url: str) -> None:
+    report = await run_target(Target(url=http_url), profile="legacy", timeout=15)
+    assert report.negotiation.era is Era.LEGACY
+    assert_inventory(report)
+    assert report.calls.get("HTTP DELETE") == 1  # the legacy session was ended

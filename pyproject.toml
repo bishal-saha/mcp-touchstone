@@ -26,9 +26,12 @@ packages = ["src/mcp_touchstone"]
 
 [dependency-groups]
 dev = [
+    "mcp==2.3.0",
     "mypy>=2.4.1",
     "pytest",
+    "pyyaml>=6.0.4",
     "ruff>=0.17.6",
+    "types-pyyaml>=6.0.12.20261122",
 ]
 
 [tool.ruff]

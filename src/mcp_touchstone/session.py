@@ -1,0 +1,267 @@
+"""Find out which era of MCP a server speaks, then talk to it in that era.
+
+The rules follow the 2026-07-28 spec ("Versioning and Compatibility" and the transport pages):
+
+1. Ask ``server/discover`` at the newest modern version, with the version in ``_meta``.
+2. A discover result naming a modern version → **modern**.
+3. Error ``-32022`` (unsupported version) naming a modern version → modern; retry at that version.
+   It must **not** fall back to ``initialize``.
+4. Any other modern error (``-32020``, ``-32021``) → the server is modern but refused us: stop.
+5. Anything else (another error, an HTTP 4xx without a modern error, a timeout) → **legacy**:
+   ``initialize`` and then ``notifications/initialized``.
+
+Every decision is written to ``Negotiation.evidence`` in plain words so the report can show *why*
+the era was chosen.
+"""
+
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from mcp_touchstone import protocol
+from mcp_touchstone.protocol import Era
+from mcp_touchstone.transport import Connection, Reply, RequestTimeout, TransportError
+
+Profile = Literal["auto", "modern", "legacy"]
+
+# Methods whose HTTP request carries an Mcp-Name header, and the param it comes from.
+NAME_PARAM = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
+_SENTINEL_PREFIX, _SENTINEL_SUFFIX = "=?base64?", "?="
+
+
+@dataclass
+class Negotiation:
+    era: Era
+    version: str
+    capabilities: dict[str, Any] = field(default_factory=dict)
+    server_info: dict[str, Any] | None = None
+    instructions: str | None = None
+    discover_result: dict[str, Any] | None = None
+    initialize_result: dict[str, Any] | None = None
+    evidence: list[str] = field(default_factory=list)
+
+
+class NegotiationError(Exception):
+    """No era could be agreed. ``evidence`` says what was tried."""
+
+    def __init__(self, message: str, evidence: list[str]) -> None:
+        super().__init__(message)
+        self.evidence = evidence
+
+
+def encode_header_value(value: str) -> str:
+    """Encode a value for an MCP HTTP header (spec: Streamable HTTP, "Value Encoding")."""
+    plain = all(c == "\t" or 0x20 <= ord(c) <= 0x7E for c in value)
+    looks_encoded = value.startswith(_SENTINEL_PREFIX) and value.endswith(_SENTINEL_SUFFIX)
+    if plain and value == value.strip() and not looks_encoded:
+        return value
+    return _SENTINEL_PREFIX + base64.b64encode(value.encode()).decode() + _SENTINEL_SUFFIX
+
+
+def modern_headers(method: str, params: dict[str, Any] | None, version: str) -> dict[str, str]:
+    headers = {"MCP-Protocol-Version": version, "Mcp-Method": method}
+    name_param = NAME_PARAM.get(method)
+    if name_param is not None and params is not None:
+        value = params.get(name_param)
+        if isinstance(value, str):
+            headers["Mcp-Name"] = encode_header_value(value)
+    return headers
+
+
+def describe(reply: Reply) -> str:
+    """One line for the evidence list, e.g. ``HTTP 400, error -32601 "Method not found"``."""
+    parts = [f"HTTP {reply.http_status}"] if reply.http_status is not None else []
+    if isinstance(reply.error, dict):
+        parts.append(f"error {reply.error.get('code')} {reply.error.get('message')!r}")
+    elif reply.result is not None:
+        parts.append("a result")
+    else:
+        parts.append("no JSON-RPC answer")
+    return ", ".join(parts)
+
+
+class Session:
+    """A connection plus the agreed era. ``call`` adds what that era needs to every request."""
+
+    def __init__(self, conn: Connection, negotiation: Negotiation, *, timeout: float) -> None:
+        self.conn = conn
+        self.negotiation = negotiation
+        self.timeout = timeout
+
+    @property
+    def era(self) -> Era:
+        return self.negotiation.era
+
+    async def call(
+        self, method: str, params: dict[str, Any] | None = None, *, timeout: float | None = None
+    ) -> Reply:
+        version = self.negotiation.version
+        headers: dict[str, str] = {}
+        if self.era is Era.MODERN:
+            params = dict(params or {})
+            params["_meta"] = {**protocol.modern_meta(version), **(params.get("_meta") or {})}
+            if self.conn.kind == "http":
+                headers = modern_headers(method, params, version)
+        elif self.conn.kind == "http":
+            headers = {"MCP-Protocol-Version": version}
+        return await self.conn.request(
+            method, params, timeout=timeout or self.timeout, headers=headers or None
+        )
+
+    async def aclose(self) -> None:
+        await self.conn.aclose()
+
+
+async def negotiate(
+    conn: Connection, *, profile: Profile = "auto", timeout: float = 10.0
+) -> Session:
+    evidence: list[str] = []
+    if profile != "legacy":
+        modern = await _try_modern(conn, timeout, evidence)
+        if modern is not None:
+            return Session(conn, modern, timeout=timeout)
+        if profile == "modern":
+            raise NegotiationError("the server does not speak a modern MCP version", evidence)
+    legacy = await _initialize(conn, timeout, evidence)
+    return Session(conn, legacy, timeout=timeout)
+
+
+async def _discover(conn: Connection, version: str, timeout: float) -> Reply:
+    params = {"_meta": protocol.modern_meta(version)}
+    headers = modern_headers("server/discover", params, version) if conn.kind == "http" else None
+    return await conn.request("server/discover", params, timeout=timeout, headers=headers)
+
+
+async def _try_modern(conn: Connection, timeout: float, evidence: list[str]) -> Negotiation | None:
+    version = protocol.LATEST_MODERN
+    tried: set[str] = set()
+    while version not in tried:
+        tried.add(version)
+        try:
+            reply = await _discover(conn, version, timeout)
+        except RequestTimeout:
+            evidence.append(
+                f"server/discover at {version}: no reply within {timeout:g} s, so the server is "
+                "treated as legacy"
+            )
+            return None
+        except TransportError as exc:
+            evidence.append(f"server/discover at {version}: {exc}")
+            raise NegotiationError(
+                f"the connection failed during server/discover: {exc}", evidence
+            ) from exc
+
+        if reply.ok and isinstance(reply.result, dict):
+            return _modern_from_discover(reply.result, version, evidence)
+
+        error = reply.error if isinstance(reply.error, dict) else {}
+        code = error.get("code")
+        if code == protocol.UNSUPPORTED_PROTOCOL_VERSION:
+            data = error.get("data") if isinstance(error.get("data"), dict) else {}
+            supported = data.get("supported") if isinstance(data, dict) else None
+            listed = [v for v in supported or [] if isinstance(v, str)]
+            mutual = [v for v in protocol.MODERN_VERSIONS if v in listed]
+            evidence.append(
+                f"server/discover at {version}: -32022 unsupported version, "
+                f"server supports {listed}"
+            )
+            if not mutual:
+                evidence.append(
+                    "no modern version in that list, so the server is treated as legacy"
+                )
+                return None
+            version = mutual[0]
+            continue
+        if code in protocol.MODERN_ERROR_CODES:
+            evidence.append(f"server/discover at {version}: {describe(reply)}")
+            raise NegotiationError(
+                f"the server speaks modern MCP but rejected server/discover with error {code}",
+                evidence,
+            )
+        evidence.append(
+            f"server/discover at {version}: {describe(reply)}; not a modern answer, so falling "
+            "back to initialize"
+        )
+        return None
+
+    raise NegotiationError("the server rejected every modern version it advertised", evidence)
+
+
+def _modern_from_discover(
+    result: dict[str, Any], version: str, evidence: list[str]
+) -> Negotiation | None:
+    supported = result.get("supportedVersions")
+    if isinstance(supported, list):
+        listed = [v for v in supported if isinstance(v, str)]
+        mutual = [v for v in protocol.MODERN_VERSIONS if v in listed]
+        if not mutual:
+            evidence.append(
+                f"server/discover lists only {listed}: no modern version, so the "
+                "server is treated as legacy"
+            )
+            return None
+        if version not in mutual:
+            version = mutual[0]
+    else:
+        evidence.append(f"server/discover result has no supportedVersions list; assuming {version}")
+    evidence.append(f"server/discover answered, so the server is modern; using {version}")
+    meta = result.get("_meta")
+    server_info = meta.get("io.modelcontextprotocol/serverInfo") if isinstance(meta, dict) else None
+    capabilities = result.get("capabilities")
+    instructions = result.get("instructions")
+    return Negotiation(
+        era=Era.MODERN,
+        version=version,
+        capabilities=capabilities if isinstance(capabilities, dict) else {},
+        server_info=server_info if isinstance(server_info, dict) else None,
+        instructions=instructions if isinstance(instructions, str) else None,
+        discover_result=result,
+        evidence=evidence,
+    )
+
+
+async def _initialize(conn: Connection, timeout: float, evidence: list[str]) -> Negotiation:
+    params = {
+        "protocolVersion": protocol.LATEST_LEGACY,
+        "capabilities": {},
+        "clientInfo": dict(protocol.CLIENT_INFO),
+    }
+    try:
+        reply = await conn.request("initialize", params, timeout=timeout)
+    except RequestTimeout:
+        evidence.append(f"initialize: no reply within {timeout:g} s")
+        raise NegotiationError(
+            "the server answered neither server/discover nor initialize", evidence
+        ) from None
+    except TransportError as exc:
+        evidence.append(f"initialize: {exc}")
+        raise NegotiationError(f"the connection failed during initialize: {exc}", evidence) from exc
+
+    result = reply.result if reply.ok and isinstance(reply.result, dict) else None
+    version = result.get("protocolVersion") if result is not None else None
+    if result is None or not isinstance(version, str):
+        evidence.append(f"initialize: {describe(reply)}")
+        raise NegotiationError("the initialize handshake failed", evidence)
+    if version not in protocol.LEGACY_VERSIONS:
+        evidence.append(
+            f"initialize: the server chose version {version}, which mcp-touchstone "
+            "does not know; continuing with legacy rules"
+        )
+    headers = {"MCP-Protocol-Version": version} if conn.kind == "http" else None
+    await conn.notify("notifications/initialized", headers=headers)
+    evidence.append(f"initialize answered with protocolVersion {version}, so the server is legacy")
+
+    capabilities = result.get("capabilities")
+    server_info = result.get("serverInfo")
+    instructions = result.get("instructions")
+    return Negotiation(
+        era=Era.LEGACY,
+        version=version,
+        capabilities=capabilities if isinstance(capabilities, dict) else {},
+        server_info=server_info if isinstance(server_info, dict) else None,
+        instructions=instructions if isinstance(instructions, str) else None,
+        initialize_result=result,
+        evidence=evidence,
+    )

@@ -124,6 +124,7 @@ def all_checks() -> list[type[Check]]:
     from mcp_touchstone.checks import (  # noqa: F401
         conformance,
         deprecation,
+        failure,
         robustness,
         schema,
         transport,

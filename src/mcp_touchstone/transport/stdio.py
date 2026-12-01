@@ -78,6 +78,8 @@ class StdioConnection:
         self.server_requests: list[Incoming] = []
         self.stray: list[Incoming] = []
         self.dropped: Counter[str] = Counter()
+        self.last_request_id: RequestId | None = None
+        self.sent_signal: anyio.Event | None = None  # set once the next request is written
 
         self._ids = jsonrpc.IdAllocator()
         self._pending: dict[RequestId, _Pending] = {}
@@ -196,6 +198,7 @@ class StdioConnection:
         headers: Mapping[str, str] | None = None,  # ignored: stdio has no headers
     ) -> Reply:
         request_id = self._ids.next()
+        self.last_request_id = request_id  # lets a check cancel the request it just started
         pending = _Pending()
         self._pending[request_id] = pending
         mark = len(self.notifications)
@@ -203,6 +206,8 @@ class StdioConnection:
         try:
             with anyio.fail_after(timeout):  # the write too: a server that never reads blocks it
                 await self._send(jsonrpc.request(request_id, method, params), method)
+                if self.sent_signal is not None:
+                    self.sent_signal.set()
                 await pending.done.wait()
         except TimeoutError:
             raise RequestTimeout(f"{method}: no reply within {timeout:g} s") from None

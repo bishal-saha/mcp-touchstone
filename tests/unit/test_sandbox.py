@@ -1,5 +1,6 @@
 """p4-s02: the sandbox's docker command and image choice (no Docker needed)."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -43,10 +44,11 @@ def test_docker_command_locks_everything_down(tmp_path: Path) -> None:
         "--cap-drop ALL",
         "--security-opt no-new-privileges",
         "--user 65534:65534",
-        "--memory 512m",
+        "--memory 512m --memory-swap 512m",
         "--cpus 1",
         "--pids-limit 256",
-        f"-v {tmp_path.resolve()}:/work:ro -w /work",
+        f"--label mcp-touchstone.pid={os.getpid()}",
+        f"--mount type=bind,source={tmp_path.resolve()},target=/work,readonly -w /work",
     ]:
         assert flag in joined, flag
     assert command[-3:] == [PYTHON_IMAGE, "python", "server.py"]
@@ -54,5 +56,5 @@ def test_docker_command_locks_everything_down(tmp_path: Path) -> None:
 
 def test_no_mount_and_explicit_image() -> None:
     command = docker_command(["./srv"], SandboxSpec(image="my/img:1", mount=None), "box2")
-    assert "-v" not in command
+    assert "--mount" not in command
     assert command[-2:] == ["my/img:1", "./srv"]

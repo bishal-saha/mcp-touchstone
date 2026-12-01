@@ -75,3 +75,16 @@ def test_checks_lists_registered_checks() -> None:
     assert result.exit_code == 0
     assert "MCP-CONF-001" in result.output
     assert "MCP-TRAN-001" in result.output
+
+
+def test_suite_filter_runs_only_that_suite() -> None:
+    result = runner.invoke(app, ["run", "--suite", "schema", "--", *ECHO])
+    assert result.exit_code == 0, result.output
+    assert "MCP-SCHM-001" in result.output
+    assert "MCP-CONF-002" not in result.output
+
+
+def test_unknown_suite_exits_two() -> None:
+    result = runner.invoke(app, ["run", "--suite", "nope", "--", *ECHO])
+    assert result.exit_code == 2
+    assert "unknown suite(s): nope" in result.output

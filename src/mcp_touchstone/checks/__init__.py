@@ -122,6 +122,24 @@ def all_checks() -> list[type[Check]]:
     return [REGISTRY[check_id] for check_id in sorted(REGISTRY)]
 
 
+def suites() -> list[str]:
+    return sorted({check.suite for check in all_checks()})
+
+
+def select_checks(only: Iterable[str] | None = None) -> list[type[Check]]:
+    """All checks, or only those in the named suites. Unknown names raise ValueError."""
+    checks = all_checks()
+    if not only:
+        return checks
+    wanted = set(only)
+    unknown = wanted - set(suites())
+    if unknown:
+        raise ValueError(
+            f"unknown suite(s): {', '.join(sorted(unknown))}; choose from {', '.join(suites())}"
+        )
+    return [check for check in checks if check.suite in wanted]
+
+
 def _skip_reason(check: type[Check], ctx: Context) -> str | None:
     era = ctx.session.era
     if era not in check.eras:

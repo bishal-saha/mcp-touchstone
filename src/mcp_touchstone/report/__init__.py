@@ -18,8 +18,8 @@ from mcp_touchstone.checks import (
     Outcome,
     Severity,
     Status,
-    all_checks,
     run_checks,
+    select_checks,
 )
 from mcp_touchstone.inventory import Inventory, collect_inventory
 from mcp_touchstone.official import OFFICIAL_PACKAGE, OFFICIAL_TIMEOUT, run_official
@@ -95,7 +95,9 @@ async def run_target(
     profile: Profile = "auto",
     timeout: float = 10.0,
     official: OfficialOptions | None = None,
+    suites: list[str] | None = None,
 ) -> Report:
+    selected = select_checks(suites)  # raises ValueError before anything starts
     conn: Connection
     if target.command is not None:
         conn = StdioConnection(target.command)
@@ -111,9 +113,9 @@ async def run_target(
             raise RunFailed(str(exc), [], _stderr(conn)) from exc
         inventory = await collect_inventory(session, timeout=timeout)
         ctx = Context(session=session, inventory=inventory)
-        outcomes = await run_checks(ctx, all_checks())
+        outcomes = await run_checks(ctx, selected)
     # The connection is closed now; some checks look at how the server shut down.
-    outcomes += await run_checks(ctx, all_checks(), after_close=True)
+    outcomes += await run_checks(ctx, selected, after_close=True)
     if official is not None and target.url is not None:
         version = session.negotiation.version
         if version not in (LATEST_MODERN, LATEST_LEGACY):

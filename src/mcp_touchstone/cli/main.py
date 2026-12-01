@@ -16,7 +16,7 @@ from rich.console import Console
 from rich.text import Text
 
 from mcp_touchstone import __version__
-from mcp_touchstone.checks import Severity, all_checks
+from mcp_touchstone.checks import Severity, all_checks, select_checks
 from mcp_touchstone.docs import write_docs
 from mcp_touchstone.official import OFFICIAL_PACKAGE
 from mcp_touchstone.report import OfficialOptions, RunFailed, Target, run_target
@@ -86,6 +86,12 @@ def run(
     official_package: Annotated[
         str, typer.Option(help="npm package (and version) of the official suite.")
     ] = OFFICIAL_PACKAGE,
+    suite: Annotated[
+        list[str] | None,
+        typer.Option(
+            help="Run only this suite (repeatable): conformance, deprecation, schema, transport."
+        ),
+    ] = None,
 ) -> None:
     """Test one MCP server: `mcp-touchstone run -- npx my-server` or `--url http://.../mcp`."""
     console = Console(highlight=False)
@@ -106,10 +112,17 @@ def run(
             )
             raise typer.Exit(2)
         official = OfficialOptions(package=official_package)
+    try:
+        select_checks(suite)
+    except ValueError as exc:
+        console.print(str(exc))
+        raise typer.Exit(2) from None
     target = Target(command=list(command)) if command else Target(url=url)
     try:
         report = anyio.run(
-            lambda: run_target(target, profile=profile.value, timeout=timeout, official=official)
+            lambda: run_target(
+                target, profile=profile.value, timeout=timeout, official=official, suites=suite
+            )
         )
     except RunFailed as exc:
         console.print(

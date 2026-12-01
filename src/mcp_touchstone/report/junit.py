@@ -96,5 +96,19 @@ def render_junit(report: Report) -> str:
             ET.SubElement(properties, "property", {"name": name, "value": xml_text(value)})
         for outcome in by_suite[suite]:
             _testcase(element, outcome)
+    if report.stale:
+        counts = {"tests": "1", "failures": "1", "errors": "0", "skipped": "0"}
+        element = ET.SubElement(root, "testsuite", {"name": "baseline", **counts})
+        case = ET.SubElement(
+            element,
+            "testcase",
+            {"classname": "mcp-touchstone.baseline", "name": "no stale entries"},
+        )
+        failure = ET.SubElement(
+            case,
+            "failure",
+            {"type": "stale", "message": "fixed findings are still in the baseline"},
+        )
+        failure.text = xml_text("\n".join(report.stale))
     ET.indent(root)
     return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode") + "\n"

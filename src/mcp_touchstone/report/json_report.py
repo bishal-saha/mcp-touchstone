@@ -62,6 +62,7 @@ def to_dict(report: Report) -> dict[str, Any]:
             "toolCalls": report.tool_calls,
             "summary": summary(report),
             "unusedIgnores": report.unused_ignores,
+            "staleBaseline": report.stale,
             "outcomes": [
                 {
                     "id": o.check_id,

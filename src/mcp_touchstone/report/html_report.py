@@ -125,6 +125,10 @@ def render_html(report: Report) -> str:
     )
     worst = counts["worst"]
     verdict = f"worst finding: {worst}" if worst else "no findings"
+    stale = "".join(
+        f'<p class="failed">Stale baseline entry (fixed? remove it): {esc(s)}</p>'
+        for s in report.stale
+    )
     details = "".join(f"<dt>{esc(k)}</dt><dd>{esc(v)}</dd>" for k, v in rows)
     return f"""<!doctype html>
 <html lang="en">
@@ -142,7 +146,7 @@ def render_html(report: Report) -> str:
 <p class="meta">mcp-touchstone {esc(report.tool_version)} · {esc(verdict)}</p>
 <dl>{details}</dl>
 <div class="counts">{count_boxes}</div>
-<h2>Checks</h2>
+{stale}<h2>Checks</h2>
 {suites}
 <footer>Text from the server is shown escaped; this page runs no scripts.</footer>
 </main>

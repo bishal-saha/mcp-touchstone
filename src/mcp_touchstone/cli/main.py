@@ -22,6 +22,8 @@ from mcp_touchstone.docs import write_docs
 from mcp_touchstone.judge import DEFAULT_BUDGET_USD, DEFAULT_MODEL, make_judge
 from mcp_touchstone.official import OFFICIAL_PACKAGE
 from mcp_touchstone.report import OfficialOptions, RunFailed, Target, apply_ignores, run_target
+from mcp_touchstone.report.baseline import apply_baseline, read_baseline
+from mcp_touchstone.report.baseline import write_baseline as write_baseline_file
 from mcp_touchstone.report.json_report import render_json
 from mcp_touchstone.report.sarif import default_source
 from mcp_touchstone.report.terminal import render_terminal, safe_text
@@ -108,6 +110,7 @@ DEFAULTS: dict[str, Any] = {
     "judge_model": DEFAULT_MODEL,
     "judge_budget_usd": DEFAULT_BUDGET_USD,
     "pins": None,
+    "baseline": None,
     "sandbox_image": None,
     "sandbox_mount": ".",
     "sarif_location": None,
@@ -238,6 +241,17 @@ def run(
             "runs (MCP-SEC-003). Delete it to accept new definitions."
         ),
     ] = None,
+    baseline: Annotated[
+        Path | None,
+        typer.Option(
+            help="Baseline file: its findings are known and do not fail the run; new ones do; "
+            "entries that are fixed now are stale and fail it."
+        ),
+    ] = None,
+    write_baseline: Annotated[
+        Path | None,
+        typer.Option(help="Write today's open findings to this baseline file (adoption)."),
+    ] = None,
     report_file: Annotated[
         list[str] | None,
         typer.Option(
@@ -289,6 +303,7 @@ def run(
                 "judge_model": judge_model,
                 "judge_budget_usd": judge_budget_usd,
                 "pins": str(pins) if pins else None,
+                "baseline": str(baseline) if baseline else None,
                 "sandbox_image": sandbox_image,
                 "sandbox_mount": sandbox_mount,
                 "sarif_location": sarif_location,
@@ -301,6 +316,7 @@ def run(
         }
         settings = resolve(given, config)
         prepared = _prepare(settings, with_official, i_own_this_server, official_package)
+        known = read_baseline(Path(settings["baseline"])) if settings["baseline"] else None
     except (ConfigError, UsageError, ValueError) as exc:
         console.print(str(exc))
         raise typer.Exit(2) from None
@@ -319,6 +335,14 @@ def run(
                 console.print(Text(f"  │ {safe_text(line)}", style="dim"))
         raise typer.Exit(2) from None
     apply_ignores(report, config.ignores)
+    if write_baseline is not None:
+        count = write_baseline_file(report, write_baseline)
+        console.print(
+            Text(f"Wrote {count} finding(s) to the baseline {write_baseline}", style="bold")
+        )
+        known = read_baseline(write_baseline)
+    if known is not None:
+        apply_baseline(report, known)
     report.source = settings["sarif_location"] or default_source(target.command)
     if output_format is FormatChoice.json:
         typer.echo(render_json(report), nl=False)

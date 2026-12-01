@@ -73,9 +73,9 @@ class Report:
     official_ran: bool = False
     tool_calls: dict[str, int] = field(default_factory=dict)  # tool name -> inputs sent
     sandbox: str | None = None  # how the server was isolated, when it was
-    unused_ignores: list[str] = field(
-        default_factory=list
-    )  # [[ignore]] entries that matched nothing
+    # [[ignore]] entries that matched nothing, and baseline entries that are fixed now
+    unused_ignores: list[str] = field(default_factory=list)
+    stale: list[str] = field(default_factory=list)
     judge: str | None = None  # what the --judge did (calls, text sent, spend)
     source: str | None = None  # file SARIF results point at (--sarif-location)
 
@@ -91,7 +91,7 @@ class Report:
 
     def exit_code(self, fail_on: Severity) -> int:
         """1 if any finding is at least ``fail_on``, or if a check crashed (never a silent pass)."""
-        if any(outcome.status is Status.ERROR for outcome in self.outcomes):
+        if any(outcome.status is Status.ERROR for outcome in self.outcomes) or self.stale:
             return 1
         worst = self.worst_severity()
         return 1 if worst is not None and worst >= fail_on else 0

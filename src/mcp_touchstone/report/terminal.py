@@ -160,6 +160,13 @@ def _render_notes(console: Console, report: Report) -> None:
     accepted = sum(1 for finding in report.findings() if finding.accepted)
     if accepted:
         console.print(Text(f"Accepted findings (not counted): {accepted}", style="dim"))
+    for entry in report.stale:
+        console.print(
+            Text(
+                f"Stale baseline entry (fixed? remove it from the baseline): {safe_text(entry)}",
+                style="bold red",
+            )
+        )
     for entry in report.unused_ignores:
         console.print(
             Text(

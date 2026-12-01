@@ -1,0 +1,15 @@
+# A two-server "registry" made of proving-ground servers, for testing the scan pipeline.
+[[server]]
+id = "pg-poisoned"
+ecosystem = "local"
+package = "proving-ground/servers"
+version = "0.0.0"
+command = ["python", "poisoned_description.py"]
+maintainer = "nobody (test fixture)"
+
+[[server]]
+id = "pg-clean"
+ecosystem = "local"
+package = "proving-ground/servers"
+version = "0.0.0"
+command = ["python", "modern_minimal.py"]

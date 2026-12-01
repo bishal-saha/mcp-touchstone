@@ -20,3 +20,6 @@ htmlcov/
 .idea/
 .vscode/
 .DS_Store
+
+# Ecosystem scan: per-server results stay private until disclosure
+scan/results/

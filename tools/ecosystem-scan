@@ -1,0 +1,108 @@
+#!/usr/bin/env -S uv run --quiet python
+"""Run the ecosystem scan (see scan/README.md). Run it from the repository root.
+
+    tools/ecosystem-scan [--servers scan/servers.toml] [--only ID ...] [--out DIR]
+
+Builds one image per server (the package is installed at build time), runs mcp-touchstone against
+it with --mode sandbox, and writes per-server results, an anonymous aggregate and private
+disclosure drafts into scan/results/<date>/ (gitignored). Nothing is sent anywhere.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from mcp_touchstone import __version__
+from mcp_touchstone.scan import Server, ServerOutcome, aggregate, disclosure_draft, dockerfile, load_servers
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def build(server: Server) -> tuple[bool, str]:
+    with tempfile.TemporaryDirectory() as tmp:
+        context = Path(tmp)
+        (context / "Dockerfile").write_text(dockerfile(server))
+        if server.ecosystem == "local":
+            shutil.copytree(ROOT / server.package, context / "server", ignore=shutil.ignore_patterns("__pycache__"))
+        done = subprocess.run(
+            ["docker", "build", "-q", "-t", server.image_tag(), str(context)],
+            capture_output=True, text=True, timeout=1800,
+        )
+    return done.returncode == 0, (done.stderr or done.stdout)[-2000:]
+
+
+def run(server: Server, out: Path, args: argparse.Namespace) -> ServerOutcome:
+    report = out / f"{server.id}.json"
+    command = [
+        "uv", "run", "--quiet", "--project", str(ROOT), "mcp-touchstone", "run", "--no-config",
+        "--mode", "sandbox", "--sandbox-image", server.image_tag(), "--sandbox-mount", "none",
+        "--timeout", str(args.timeout), "--fuzz-budget", str(args.fuzz_budget), "--fail-on", "critical",
+        "--report", f"json={report}", "--report", f"sarif={out / f'{server.id}.sarif'}",
+        "--", *server.command,
+    ]
+    env = {**os.environ, "COLUMNS": "120"}
+    done = subprocess.run(command, capture_output=True, text=True, timeout=3600, env=env)
+    (out / f"{server.id}.txt").write_text(done.stdout + done.stderr)
+    data = json.loads(report.read_text()) if report.exists() else None
+    return ServerOutcome(server, data, done.returncode, "" if data else (done.stdout + done.stderr)[-1500:])
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--servers", type=Path, default=ROOT / "scan" / "servers.toml")
+    parser.add_argument("--only", action="append", default=[], help="scan only this server id (repeatable)")
+    parser.add_argument("--out", type=Path, default=None, help="results folder (default scan/results/<date>)")
+    parser.add_argument("--timeout", type=float, default=20.0)
+    parser.add_argument("--fuzz-budget", type=int, default=100)
+    args = parser.parse_args()
+    if shutil.which("docker") is None:
+        print("the ecosystem scan needs Docker", file=sys.stderr)
+        return 2
+    servers = load_servers(args.servers)
+    if args.only:
+        unknown = set(args.only) - {s.id for s in servers}
+        if unknown:
+            print(f"unknown server id(s): {', '.join(sorted(unknown))}", file=sys.stderr)
+            return 2
+        servers = [s for s in servers if s.id in args.only]
+    today = dt.date.today()
+    out = args.out or ROOT / "scan" / "results" / today.isoformat()
+    out.mkdir(parents=True, exist_ok=True)
+    outcomes = []
+    for server in servers:
+        print(f"== {server.id}: building {server.package} {server.version}", file=sys.stderr)
+        ok, log = build(server)
+        if not ok:
+            print(f"   build failed:\n{log}", file=sys.stderr)
+            outcomes.append(ServerOutcome(server, None, 2, f"image build failed: {log[-500:]}"))
+            continue
+        print("   running in the sandbox", file=sys.stderr)
+        outcome = run(server, out, args)
+        summary = outcome.report["summary"] if outcome.report else outcome.error.strip().splitlines()[-1:]
+        print(f"   exit {outcome.exit_code}: {summary}", file=sys.stderr)
+        outcomes.append(outcome)
+    (out / "aggregate.md").write_text(aggregate(outcomes, version=__version__, date=today.isoformat()))
+    drafts = out / "disclosure"
+    for outcome in outcomes:
+        draft = disclosure_draft(outcome, version=__version__, today=today)
+        if draft:
+            drafts.mkdir(exist_ok=True)
+            (drafts / f"{outcome.server.id}.md").write_text(draft)
+    (out / "versions.json").write_text(json.dumps(
+        {s.id: {"package": s.package, "version": s.version, "image": s.image_tag()} for s in servers},
+        indent=2,
+    ) + "\n")
+    print(f"results in {out}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

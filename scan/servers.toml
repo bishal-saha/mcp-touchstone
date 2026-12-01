@@ -1,0 +1,72 @@
+# Servers for the ecosystem scan. Selection rule (scan/README.md): round 1 = the official reference
+# servers published from github.com/modelcontextprotocol/servers (src/), every one that starts
+# without credentials. Versions are exact: the latest published on 2026-12-01.
+# Each server gets its own image (package installed at build time) and runs only in the sandbox.
+
+[[server]]
+id = "everything"
+ecosystem = "npm"
+package = "@modelcontextprotocol/server-everything"
+version = "2.4.0"
+command = ["mcp-server-everything"]
+maintainer = "https://github.com/modelcontextprotocol/servers/security"
+notes = "Reference/test server that exercises every protocol feature."
+
+[[server]]
+id = "filesystem"
+ecosystem = "npm"
+package = "@modelcontextprotocol/server-filesystem"
+version = "2.4.1"
+command = ["mcp-server-filesystem", "/srv/files"]
+maintainer = "https://github.com/modelcontextprotocol/servers/security"
+setup = ["mkdir -p /srv/files && echo 'hello from the scan fixture' > /srv/files/readme.txt"]
+notes = "Allowed directory /srv/files (read-only at run time: write tools fail by design)."
+
+[[server]]
+id = "memory"
+ecosystem = "npm"
+package = "@modelcontextprotocol/server-memory"
+version = "2.2.2"
+command = ["mcp-server-memory"]
+maintainer = "https://github.com/modelcontextprotocol/servers/security"
+env = { MEMORY_FILE_PATH = "/tmp/memory.jsonl" }
+notes = "Knowledge-graph memory; its file is put in the sandbox's writable /tmp."
+
+[[server]]
+id = "sequential-thinking"
+ecosystem = "npm"
+package = "@modelcontextprotocol/server-sequential-thinking"
+version = "2.2.0"
+command = ["mcp-server-sequential-thinking"]
+maintainer = "https://github.com/modelcontextprotocol/servers/security"
+
+[[server]]
+id = "fetch"
+ecosystem = "pypi"
+package = "mcp-server-fetch"
+version = "2026.11.27"
+command = ["mcp-server-fetch"]
+maintainer = "https://github.com/modelcontextprotocol/servers/security"
+notes = "No network in the sandbox: fetching fails by design."
+
+[[server]]
+id = "git"
+ecosystem = "pypi"
+package = "mcp-server-git"
+version = "2026.11.27"
+command = ["mcp-server-git", "--repository", "/srv/repo"]
+maintainer = "https://github.com/modelcontextprotocol/servers/security"
+apt = ["git"]
+setup = [
+  "git init -q /srv/repo && cd /srv/repo && echo scan > README.md && git add README.md && git -c user.name=scan -c user.email=scan@example.invalid commit -qm init",
+  "git config --system --add safe.directory /srv/repo",
+]
+notes = "A one-commit fixture repository at /srv/repo (read-only at run time)."
+
+[[server]]
+id = "time"
+ecosystem = "pypi"
+package = "mcp-server-time"
+version = "2026.11.27"
+command = ["mcp-server-time"]
+maintainer = "https://github.com/modelcontextprotocol/servers/security"

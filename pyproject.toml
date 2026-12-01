@@ -1,0 +1,20 @@
+[project]
+name = "mcp-touchstone"
+version = "0.1.0"
+description = "Conformance, robustness and security tests for MCP servers."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Bishal Saha" }]
+dependencies = []
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mcp_touchstone"]
+
+[dependency-groups]
+dev = ["pytest"]

@@ -10,6 +10,7 @@ authors = [{ name = "Bishal Saha" }]
 dependencies = [
     "anyio>=4.16.0",
     "httpx>=0.29.0",
+    "rich>=15.0.0",
     "typer>=0.29.3",
 ]
 
@@ -29,6 +30,7 @@ dev = [
     "mcp==2.3.0",
     "mypy>=2.4.1",
     "pytest",
+    "pytest-timeout>=2.4.0",
     "pyyaml>=6.0.4",
     "ruff>=0.17.6",
     "types-pyyaml>=6.0.12.20261122",
@@ -55,3 +57,5 @@ files = ["src"]
 testpaths = ["tests"]
 markers = ["integration: needs real servers or subprocesses beyond unit fixtures"]
 addopts = "-m 'not integration'"
+# A hang is a bug this tool exists to catch; never let one stall the suite.
+timeout = 60

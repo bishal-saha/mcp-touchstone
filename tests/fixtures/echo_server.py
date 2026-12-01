@@ -10,6 +10,11 @@ Flags change its behaviour so tests can provoke one problem at a time:
   --stray             send a response with an id the client never used
   --stderr-bytes N    write N bytes to stderr at start
   --legacy            behave like a 2025-11-25 server (no server/discover)
+  --deep              send a line of 100 000 "[" before the first reply
+  --null-id-on METHOD answer METHOD with an error whose id is null
+  --child-pidfile F   start a child process that outlives us, write its pid to F
+  --no-read           never read stdin (the client's writes eventually block)
+  --flood N           write N non-JSON lines to stdout at start
 """
 
 from __future__ import annotations
@@ -17,8 +22,10 @@ from __future__ import annotations
 import argparse
 import json
 import signal
+import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 MODERN = "2026-07-28"
@@ -54,6 +61,9 @@ def handle(msg: dict[str, Any], args: argparse.Namespace) -> None:
         return
     if method in args.exit_on:
         sys.exit(3)
+    if method in args.null_id_on:
+        send({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "bad"}})
+        return
     if msg_id is None or method in args.silent_on:
         return  # notifications get no reply
     if method == "server/discover":
@@ -99,7 +109,21 @@ def main() -> None:
     parser.add_argument("--stray", action="store_true")
     parser.add_argument("--stderr-bytes", type=int, default=0)
     parser.add_argument("--legacy", action="store_true")
+    parser.add_argument("--deep", action="store_true")
+    parser.add_argument("--null-id-on", action="append", default=[])
+    parser.add_argument("--child-pidfile")
+    parser.add_argument("--no-read", action="store_true")
+    parser.add_argument("--flood", type=int, default=0)
     args = parser.parse_args()
+
+    if args.child_pidfile:
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        Path(args.child_pidfile).write_text(str(child.pid))
+    if args.no_read:
+        time.sleep(60)
+    for _ in range(args.flood):
+        sys.stdout.write("flood line\n")
+    sys.stdout.flush()
 
     if args.ignore_eof:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -116,6 +140,9 @@ def main() -> None:
             first = False
             if args.server_request:
                 send({"jsonrpc": "2.0", "id": "srv-1", "method": "roots/list"})
+            if args.deep:
+                sys.stdout.write("[" * 100_000 + "\n")
+                sys.stdout.flush()
             if args.stray:
                 send({"jsonrpc": "2.0", "id": 999, "result": {}})
         handle(msg, args)

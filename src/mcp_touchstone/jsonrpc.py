@@ -42,6 +42,8 @@ def parse_line(line: str) -> Incoming:
     """Classify one line of server output. Never raises."""
     try:
         data = json.loads(line)
+    except RecursionError:  # e.g. 100 000 "[" in a row: not a ValueError, but just as broken
+        return _invalid(line, "nested too deeply")
     except ValueError:
         return _invalid(line, "not JSON")
     if not isinstance(data, dict):
@@ -89,7 +91,9 @@ def notification(method: str, params: dict[str, Any] | None = None) -> dict[str,
 
 def encode(message: dict[str, Any]) -> bytes:
     """Encode one message as a single line, as the stdio transport requires."""
-    text = json.dumps(message, separators=(",", ":"), ensure_ascii=False)
+    # ensure_ascii: text from a server may hold lone surrogates ("\ud800"), which cannot be
+    # encoded as UTF-8; as \u escapes they round-trip exactly.
+    text = json.dumps(message, separators=(",", ":"), ensure_ascii=True)
     if "\n" in text:  # json.dumps escapes newlines inside strings, so this never happens
         raise ValueError("encoded message contains a newline")
     return text.encode() + b"\n"

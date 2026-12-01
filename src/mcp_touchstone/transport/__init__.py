@@ -9,6 +9,13 @@ from typing import Any, Literal, Protocol
 
 from mcp_touchstone.jsonrpc import Incoming, RequestId
 
+MAX_RECORDED = 1000  # per list of recorded messages; the rest are only counted
+RAW_LIMIT = 64 * 1024  # characters of raw text kept per recorded message or reply
+
+
+def clip(text: str, limit: int = RAW_LIMIT) -> str:
+    return text if len(text) <= limit else text[:limit] + f"... [{len(text) - limit} more]"
+
 
 class TransportError(Exception):
     """The server could not be reached, or stopped answering."""

@@ -8,6 +8,11 @@ id; everything else is kept for the checks to inspect:
 * ``server_requests``: requests from the server (answered at once with "method not found",
   or an empty result for ``ping``, so the server never waits on us),
 * ``stray``: replies whose id we never sent, or that arrived after their request timed out.
+
+A hostile server must not be able to crash, hang or exhaust mcp-touchstone: each list keeps at most
+``MAX_RECORDED`` messages (the rest are counted in ``dropped``), raw text is clipped, a line that
+cannot be processed is recorded as noise instead of killing the reader, writes are inside the
+request timeout, and shutdown always kills the server's whole process group.
 """
 
 from __future__ import annotations
@@ -19,7 +24,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import TracebackType
 from typing import Any, Literal, Self
 
@@ -29,7 +34,13 @@ from anyio.abc import Process, TaskGroup
 from mcp_touchstone import jsonrpc
 from mcp_touchstone.jsonrpc import Incoming, RequestId
 from mcp_touchstone.protocol import METHOD_NOT_FOUND
-from mcp_touchstone.transport import Reply, RequestTimeout, TransportError
+from mcp_touchstone.transport import (
+    MAX_RECORDED,
+    Reply,
+    RequestTimeout,
+    TransportError,
+    clip,
+)
 
 MAX_LINE_BYTES = 16 * 1024 * 1024
 
@@ -66,6 +77,7 @@ class StdioConnection:
         self.notifications: list[Incoming] = []
         self.server_requests: list[Incoming] = []
         self.stray: list[Incoming] = []
+        self.dropped: Counter[str] = Counter()
 
         self._ids = jsonrpc.IdAllocator()
         self._pending: dict[RequestId, _Pending] = {}
@@ -110,7 +122,11 @@ class StdioConnection:
         self._tasks.start_soon(self._read_stderr, self._process)
 
     async def aclose(self) -> None:
-        """Close stdin, wait; then terminate, wait; then kill. Bounded by 2 x grace_seconds."""
+        """Close stdin, wait; then terminate, wait; then kill. Bounded by 3 x grace_seconds.
+
+        The whole process group is killed at the end even if the server itself already exited:
+        children it started (``npx`` -> ``node``) would otherwise keep running.
+        """
         if self._closed or self._process is None:
             return
         self._closed = True
@@ -128,22 +144,25 @@ class StdioConnection:
                     await process.wait()
                 if process.returncode is not None:
                     break
+            self._signal(process, signal.SIGKILL)
             self._fail_pending("connection closed")
         # The task group must be exited from the same cancel scope it was entered in.
         if self._tasks is not None:
             self._tasks.cancel_scope.cancel()
             await self._tasks.__aexit__(None, None, None)
+        with anyio.CancelScope(shield=True):
+            await process.aclose()  # closes the pipes
 
     @staticmethod
     def _signal(process: Process, sig: signal.Signals) -> None:
         try:
             if sys.platform != "win32":
-                os.killpg(process.pid, sig)
+                os.killpg(process.pid, sig)  # the group id is the server's pid (new session)
             elif sig == signal.SIGKILL:  # pragma: no cover - Windows
                 process.kill()
             else:  # pragma: no cover - Windows
                 process.terminate()
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
 
     @property
@@ -170,8 +189,8 @@ class StdioConnection:
         mark = len(self.notifications)
         start = time.monotonic()
         try:
-            await self._send(jsonrpc.request(request_id, method, params), method)
-            with anyio.fail_after(timeout):
+            with anyio.fail_after(timeout):  # the write too: a server that never reads blocks it
+                await self._send(jsonrpc.request(request_id, method, params), method)
                 await pending.done.wait()
         except TimeoutError:
             raise RequestTimeout(f"{method}: no reply within {timeout:g} s") from None
@@ -186,7 +205,7 @@ class StdioConnection:
             id=request_id,
             result=payload.get("result"),
             error=payload.get("error"),
-            raw=message.raw,
+            raw=clip(message.raw),
             notifications=self.notifications[mark:],
             elapsed=time.monotonic() - start,
         )
@@ -235,26 +254,38 @@ class StdioConnection:
                     if skipping:
                         skipping = False
                         continue
-                    await self._handle_line(line)
+                    try:
+                        await self._handle_line(line)
+                    except Exception as exc:  # one bad line must never kill the reader
+                        self._record(
+                            "stdout_noise",
+                            Incoming(
+                                kind="invalid",
+                                raw=line[:200].decode(errors="replace"),
+                                problem=f"could not process line: {type(exc).__name__}",
+                            ),
+                        )
                 if len(buffer) > MAX_LINE_BYTES:
-                    self.stdout_noise.append(
+                    self._record(
+                        "stdout_noise",
                         Incoming(
                             kind="invalid",
                             raw=bytes(buffer[:200]).decode(errors="replace"),
                             problem=f"line longer than {MAX_LINE_BYTES} bytes",
-                        )
+                        ),
                     )
                     buffer.clear()
                     skipping = True
         except (anyio.BrokenResourceError, anyio.ClosedResourceError, OSError):
             pass
         if buffer.strip() and not skipping:
-            self.stdout_noise.append(
+            self._record(
+                "stdout_noise",
                 Incoming(
                     kind="invalid",
                     raw=buffer.decode(errors="replace"),
                     problem="unterminated line at end of output",
-                )
+                ),
             )
         with anyio.CancelScope(shield=True):
             await process.wait()
@@ -267,19 +298,35 @@ class StdioConnection:
             return
         message = jsonrpc.parse_line(text)
         if message.kind in ("response", "error"):
-            pending = self._pending.get(message.id) if message.id is not None else None
-            if pending is None or pending.done.is_set():
-                self.stray.append(message)
+            pending = self._match(message)
+            if pending is None:
+                self._record("stray", message)
             else:
                 pending.message = message
                 pending.done.set()
         elif message.kind == "notification":
-            self.notifications.append(message)
+            self._record("notifications", message)
         elif message.kind == "request":
-            self.server_requests.append(message)
+            self._record("server_requests", message)
             await self._answer_server_request(message)
         else:
-            self.stdout_noise.append(message)
+            self._record("stdout_noise", message)
+
+    def _match(self, message: Incoming) -> _Pending | None:
+        if message.id is None:
+            # "id": null = the server could not tell which request failed. With exactly one
+            # request waiting it can only be that one; otherwise it stays a stray.
+            waiting = [p for p in self._pending.values() if not p.done.is_set()]
+            return waiting[0] if message.kind == "error" and len(waiting) == 1 else None
+        pending = self._pending.get(message.id)
+        return None if pending is None or pending.done.is_set() else pending
+
+    def _record(self, name: str, message: Incoming) -> None:
+        records: list[Incoming] = getattr(self, name)
+        if len(records) >= MAX_RECORDED:
+            self.dropped[name] += 1
+        else:
+            records.append(replace(message, raw=clip(message.raw)))
 
     async def _answer_server_request(self, message: Incoming) -> None:
         if message.id is None:  # pragma: no cover - only requests reach here

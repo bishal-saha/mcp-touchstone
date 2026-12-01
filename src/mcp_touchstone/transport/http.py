@@ -7,6 +7,10 @@ that carries notifications first and the final response last. Errors can arrive 
 Legacy servers (2025-11-25) may hand out a session id in the ``Mcp-Session-Id`` header; it is sent
 back on every later request and the session is ended with HTTP DELETE on close. Modern servers
 (2026-07-28) have no sessions.
+
+Bodies are read as a stream: at most ``MAX_BODY_CHARS`` characters are accepted (a decompression
+bomb or an endless stream is refused), and an SSE response returns as soon as its final message
+arrives, even if the server leaves the stream open.
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ from __future__ import annotations
 import time
 from collections import Counter
 from collections.abc import Mapping
+from dataclasses import replace
 from types import TracebackType
 from typing import Any, Literal, Self
 
@@ -22,31 +27,67 @@ import httpx
 
 from mcp_touchstone import jsonrpc
 from mcp_touchstone.jsonrpc import Incoming
-from mcp_touchstone.transport import Reply, RequestTimeout, TransportError
+from mcp_touchstone.transport import (
+    MAX_RECORDED,
+    RAW_LIMIT,
+    Reply,
+    RequestTimeout,
+    TransportError,
+    clip,
+)
 
 ACCEPT = "application/json, text/event-stream"
 SESSION_HEADER = "Mcp-Session-Id"
+VERSION_HEADER = "MCP-Protocol-Version"
+MAX_BODY_CHARS = 16 * 1024 * 1024
+
+
+class SseDecoder:
+    """Turn SSE text, fed in chunks of any size, into the ``data`` payload of each event.
+
+    Follows the SSE format: events end at a blank line, several ``data:`` lines join with ``\\n``,
+    one space after the colon is dropped, comments (``:``) and other fields are ignored. Lines may
+    end in ``\\n``, ``\\r\\n`` or ``\\r``.
+    """
+
+    def __init__(self) -> None:
+        self._buffer = ""
+        self._data: list[str] = []
+
+    def feed(self, chunk: str) -> list[str]:
+        text = self._buffer + chunk
+        held = ""
+        if text.endswith("\r"):  # may be the first half of "\r\n": wait for the next chunk
+            text, held = text[:-1], "\r"
+        lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        self._buffer = lines.pop() + held
+        events: list[str] = []
+        for line in lines:
+            self._line(line, events)
+        return events
+
+    def finish(self) -> list[str]:
+        events: list[str] = []
+        if self._buffer.rstrip("\r"):
+            self._line(self._buffer.rstrip("\r"), events)
+        self._buffer = ""
+        self._line("", events)
+        return events
+
+    def _line(self, line: str, events: list[str]) -> None:
+        if line == "":
+            if self._data:
+                events.append("\n".join(self._data))
+                self._data = []
+        elif line.startswith("data:"):
+            value = line[5:]
+            self._data.append(value[1:] if value.startswith(" ") else value)
 
 
 def parse_sse(text: str) -> list[str]:
-    """Return the ``data`` payload of every event in an SSE body.
-
-    Follows the SSE format: events end at a blank line, several ``data:`` lines join with ``\\n``,
-    one space after the colon is dropped, comments (``:``) and other fields are ignored.
-    """
-    events: list[str] = []
-    data: list[str] = []
-    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        if line == "":
-            if data:
-                events.append("\n".join(data))
-                data = []
-        elif line.startswith("data:"):
-            value = line[5:]
-            data.append(value[1:] if value.startswith(" ") else value)
-    if data:
-        events.append("\n".join(data))
-    return events
+    """Return the ``data`` payload of every event in a complete SSE body."""
+    decoder = SseDecoder()
+    return decoder.feed(text) + decoder.finish()
 
 
 class HttpConnection:
@@ -66,6 +107,8 @@ class HttpConnection:
         self.invalid_messages: list[Incoming] = []
         self.stray: list[Incoming] = []
         self.notify_statuses: list[tuple[str, int]] = []
+        self.dropped: Counter[str] = Counter()
+        self._version_header: str | None = None  # last MCP-Protocol-Version sent
         self._client = client
         self._owns_client = client is None
         self._ids = jsonrpc.IdAllocator()
@@ -91,7 +134,8 @@ class HttpConnection:
             if self.session_id is not None:
                 self.calls["HTTP DELETE"] += 1
                 try:
-                    await client.delete(self.url, headers=self._headers(None), timeout=5)
+                    extra = {VERSION_HEADER: self._version_header} if self._version_header else None
+                    await client.delete(self.url, headers=self._headers(extra), timeout=5)
                 except httpx.HTTPError:
                     pass
                 self.session_id = None
@@ -106,31 +150,12 @@ class HttpConnection:
             headers[SESSION_HEADER] = self.session_id
         return headers
 
-    async def _post(
-        self,
-        message: dict[str, Any],
-        method: str,
-        timeout: float,
-        headers: Mapping[str, str] | None,
-    ) -> httpx.Response:
-        if self._client is None:
-            raise TransportError("connection is not open")
-        self.calls[method] += 1
-        try:
-            with anyio.fail_after(timeout):
-                response = await self._client.post(
-                    self.url,
-                    content=jsonrpc.encode(message),
-                    headers=self._headers(headers),
-                    timeout=timeout,
-                )
-        except (TimeoutError, httpx.TimeoutException):
-            raise RequestTimeout(f"{method}: no reply within {timeout:g} s") from None
-        except httpx.HTTPError as exc:
-            raise TransportError(f"{method}: {exc.__class__.__name__}: {exc}") from exc
-        if session := response.headers.get(SESSION_HEADER):
-            self.session_id = session
-        return response
+    def _record(self, name: str, message: Incoming) -> None:
+        records: list[Incoming] = getattr(self, name)
+        if len(records) >= MAX_RECORDED:
+            self.dropped[name] += 1
+        else:
+            records.append(message)
 
     async def request(
         self,
@@ -140,20 +165,57 @@ class HttpConnection:
         timeout: float,
         headers: Mapping[str, str] | None = None,
     ) -> Reply:
+        if self._client is None:
+            raise TransportError("connection is not open")
         request_id = self._ids.next()
         start = time.monotonic()
-        response = await self._post(
-            jsonrpc.request(request_id, method, params), method, timeout, headers
-        )
-        text = response.text
-        content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
-        payloads = parse_sse(text) if content_type == "text/event-stream" else [text]
+        all_headers = self._headers(headers)
+        self._remember_version(all_headers)
+        self.calls[method] += 1
+        try:
+            with anyio.fail_after(timeout):
+                async with self._client.stream(
+                    "POST",
+                    self.url,
+                    content=jsonrpc.encode(jsonrpc.request(request_id, method, params)),
+                    headers=all_headers,
+                    timeout=timeout,
+                ) as response:
+                    if session := response.headers.get(SESSION_HEADER):
+                        self.session_id = session
+                    final, notifications, raw = await self._read(response, request_id, method)
+        except (TimeoutError, httpx.TimeoutException):
+            raise RequestTimeout(f"{method}: no reply within {timeout:g} s") from None
+        except httpx.HTTPError as exc:
+            raise TransportError(f"{method}: {exc.__class__.__name__}: {exc}") from exc
 
+        body = (final.payload or {}) if final is not None else {}
+        return Reply(
+            id=request_id,
+            result=body.get("result"),
+            error=body.get("error"),
+            raw=raw,
+            notifications=notifications,
+            elapsed=time.monotonic() - start,
+            http_status=response.status_code,
+            http_headers=dict(response.headers),
+        )
+
+    async def _read(
+        self, response: httpx.Response, request_id: int, method: str
+    ) -> tuple[Incoming | None, list[Incoming], str]:
+        """Read the body up to the size limit; for SSE, stop at the final message."""
+        content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
+        sse = SseDecoder() if content_type == "text/event-stream" else None
         final: Incoming | None = None
         notifications: list[Incoming] = []
-        for payload in payloads:
+        parts: list[str] = []  # JSON: the whole body (bounded by MAX_BODY_CHARS); SSE: a prefix
+        size = 0
+
+        def handle(payload: str) -> None:
+            nonlocal final
             if not payload.strip():
-                continue
+                return
             message = jsonrpc.parse_line(payload)
             if message.kind == "notification":
                 notifications.append(message)
@@ -164,21 +226,35 @@ class HttpConnection:
             ):
                 final = message
             elif message.kind == "invalid":
-                self.invalid_messages.append(message)
+                self._record("invalid_messages", replace(message, raw=clip(message.raw)))
             else:
-                self.stray.append(message)
+                self._record("stray", replace(message, raw=clip(message.raw)))
 
-        body = (final.payload or {}) if final is not None else {}
-        return Reply(
-            id=request_id,
-            result=body.get("result"),
-            error=body.get("error"),
-            raw=text,
-            notifications=notifications,
-            elapsed=time.monotonic() - start,
-            http_status=response.status_code,
-            http_headers=dict(response.headers),
-        )
+        async for chunk in response.aiter_text():
+            size += len(chunk)
+            if size > MAX_BODY_CHARS:
+                raise TransportError(
+                    f"{method}: response body larger than {MAX_BODY_CHARS} characters"
+                )
+            if sse is None or size - len(chunk) < RAW_LIMIT:
+                parts.append(chunk)
+            if sse is not None:
+                for payload in sse.feed(chunk):
+                    handle(payload)
+                if final is not None:
+                    break  # the server may leave the stream open; we have what we need
+        text = "".join(parts)
+        if sse is None:
+            handle(text)
+        elif final is None:
+            for payload in sse.finish():
+                handle(payload)
+        return final, notifications, clip(text)
+
+    def _remember_version(self, headers: Mapping[str, str]) -> None:
+        for name, value in headers.items():
+            if name.lower() == VERSION_HEADER.lower():
+                self._version_header = value
 
     async def notify(
         self,
@@ -188,5 +264,23 @@ class HttpConnection:
         headers: Mapping[str, str] | None = None,
     ) -> None:
         """POST a notification. The spec expects ``202 Accepted``; the status is recorded."""
-        response = await self._post(jsonrpc.notification(method, params), method, 10.0, headers)
+        if self._client is None:
+            raise TransportError("connection is not open")
+        all_headers = self._headers(headers)
+        self._remember_version(all_headers)
+        self.calls[method] += 1
+        try:
+            with anyio.fail_after(10):
+                response = await self._client.post(
+                    self.url,
+                    content=jsonrpc.encode(jsonrpc.notification(method, params)),
+                    headers=all_headers,
+                    timeout=10,
+                )
+        except (TimeoutError, httpx.TimeoutException):
+            raise RequestTimeout(f"{method}: no answer within 10 s") from None
+        except httpx.HTTPError as exc:
+            raise TransportError(f"{method}: {exc.__class__.__name__}: {exc}") from exc
+        if session := response.headers.get(SESSION_HEADER):
+            self.session_id = session
         self.notify_statuses.append((method, response.status_code))

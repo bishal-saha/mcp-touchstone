@@ -35,3 +35,4 @@ async def test_server_matches_expectation(name: str) -> None:
     errors = [o for o in report.outcomes if o.status is Status.ERROR]
     assert failing == set(expected["failing"])
     assert errors == []
+    assert "tools/call" not in report.calls  # safe by default

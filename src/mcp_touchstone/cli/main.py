@@ -1,7 +1,7 @@
 """The ``mcp-touchstone`` command (alias ``touchstone``).
 
-Exit codes: 0 = no finding at or above ``--fail-on``; 1 = at least one; 2 = the run could not get
-as far as the checks (bad arguments, server would not start, no MCP era agreed).
+Exit codes: 0 = no finding at or above ``--fail-on``; 1 = at least one, or a check crashed; 2 = the
+run could not get as far as the checks (bad arguments, server would not start, no MCP era agreed).
 """
 
 from __future__ import annotations

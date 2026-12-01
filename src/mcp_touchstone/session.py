@@ -43,6 +43,15 @@ class Negotiation:
     evidence: list[str] = field(default_factory=list)
 
 
+class UnsafeCallError(PermissionError):
+    """A call that could change data on the server was refused (safe mode)."""
+
+
+# Methods that can make a server act, not just describe itself. Phase 1 never sends them; later
+# phases allow them only for read-only tools or inside the sandbox (design §5.3).
+UNSAFE_METHODS = frozenset({"tools/call"})
+
+
 class NegotiationError(Exception):
     """No era could be agreed. ``evidence`` says what was tried."""
 
@@ -85,10 +94,18 @@ def describe(reply: Reply) -> str:
 class Session:
     """A connection plus the agreed era. ``call`` adds what that era needs to every request."""
 
-    def __init__(self, conn: Connection, negotiation: Negotiation, *, timeout: float) -> None:
+    def __init__(
+        self,
+        conn: Connection,
+        negotiation: Negotiation,
+        *,
+        timeout: float,
+        allow_unsafe: bool = False,
+    ) -> None:
         self.conn = conn
         self.negotiation = negotiation
         self.timeout = timeout
+        self.allow_unsafe = allow_unsafe
 
     @property
     def era(self) -> Era:
@@ -97,6 +114,8 @@ class Session:
     async def call(
         self, method: str, params: dict[str, Any] | None = None, *, timeout: float | None = None
     ) -> Reply:
+        if method in UNSAFE_METHODS and not self.allow_unsafe:
+            raise UnsafeCallError(f"{method} is not allowed in safe mode")
         version = self.negotiation.version
         headers: dict[str, str] = {}
         if self.era is Era.MODERN:

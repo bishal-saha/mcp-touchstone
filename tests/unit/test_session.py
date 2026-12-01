@@ -153,17 +153,17 @@ async def test_profile_legacy_skips_discover() -> None:
 
 async def test_modern_call_adds_meta_and_http_headers() -> None:
     conn = FakeConnection(
-        {"server/discover": ok(discover_result()), "tools/call": ok({})}, kind="http"
+        {"server/discover": ok(discover_result()), "prompts/get": ok({})}, kind="http"
     )
     session = await negotiate(conn)
-    await session.call("tools/call", {"name": "get_weather", "arguments": {}})
+    await session.call("prompts/get", {"name": "get_weather", "arguments": {}})
     sent = conn.sent[-1]
     assert sent.params is not None
     assert sent.params["_meta"][protocol.META_PROTOCOL_VERSION] == MODERN
     assert sent.params["name"] == "get_weather"
     assert sent.headers == {
         "MCP-Protocol-Version": MODERN,
-        "Mcp-Method": "tools/call",
+        "Mcp-Method": "prompts/get",
         "Mcp-Name": "get_weather",
     }
 

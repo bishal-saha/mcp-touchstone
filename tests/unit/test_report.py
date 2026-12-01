@@ -91,7 +91,7 @@ def test_server_text_cannot_inject_markup_or_escape_codes() -> None:
 
 
 def test_safe_text_replaces_control_characters() -> None:
-    assert safe_text("a\x1bb\tc\x9bd") == "a�b\tc�d"
+    assert safe_text("a\x1bb\tc\x9bd") == "a\ufffdb\tc\ufffdd"
 
 
 async def test_run_target_against_echo_server() -> None:

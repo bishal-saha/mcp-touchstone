@@ -12,7 +12,15 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 
 from mcp_touchstone import __version__
-from mcp_touchstone.checks import Context, Finding, Outcome, Severity, all_checks, run_checks
+from mcp_touchstone.checks import (
+    Context,
+    Finding,
+    Outcome,
+    Severity,
+    Status,
+    all_checks,
+    run_checks,
+)
 from mcp_touchstone.inventory import Inventory, collect_inventory
 from mcp_touchstone.session import Negotiation, NegotiationError, Profile, negotiate
 from mcp_touchstone.transport import Connection, TransportError
@@ -53,6 +61,9 @@ class Report:
         return max((finding.severity for finding in self.findings()), default=None)
 
     def exit_code(self, fail_on: Severity) -> int:
+        """1 if any finding is at least ``fail_on``, or if a check crashed (never a silent pass)."""
+        if any(outcome.status is Status.ERROR for outcome in self.outcomes):
+            return 1
         worst = self.worst_severity()
         return 1 if worst is not None and worst >= fail_on else 0
 

@@ -1,8 +1,9 @@
 """Print a report for people.
 
-Everything that came from the server (names, descriptions, evidence) is untrusted: it goes through
-``safe_text`` and is printed as plain ``Text``, so neither Rich markup like ``[red]`` nor terminal
-escape codes inside a tool description can change what the reader sees.
+Everything that came from the server (names, descriptions, versions, capability names, evidence)
+is untrusted: it goes through ``safe_text`` and is printed as plain ``Text``, so neither Rich markup
+like ``[red]``, nor terminal escape codes, nor Unicode tricks (bidi overrides that reverse text,
+line separators, lone surrogates) can change what the reader sees.
 """
 
 from __future__ import annotations
@@ -17,7 +18,8 @@ from rich.text import Text
 from mcp_touchstone.checks import Outcome, Severity, Status
 from mcp_touchstone.report import Report
 
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# C0/C1 controls (except tab, newline), bidi marks and overrides, line/paragraph separators.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u2028-\u202e\u2066-\u2069]")
 _MARK = {Status.PASSED: "✔", Status.FAILED: "✘", Status.SKIPPED: "-", Status.ERROR: "!"}
 _STYLE = {
     Status.PASSED: "green",
@@ -29,8 +31,9 @@ _TOOL_METHODS = ("tools/call",)
 
 
 def safe_text(value: object) -> str:
-    """Replace control characters (escape codes, bells, ...) except tab and newline."""
-    return _CONTROL.sub("�", str(value))
+    """Make server text safe to print: no control codes, no bidi tricks, no lone surrogates."""
+    text = str(value).encode("utf-8", "replace").decode("utf-8")  # lone surrogate -> "?"
+    return _CONTROL.sub("\ufffd", text)
 
 
 def _first_line(value: object) -> str:
@@ -52,12 +55,13 @@ def render_terminal(report: Report, console: Console) -> None:
         name = safe_text(n.server_info.get("name", "?"))
         version = safe_text(n.server_info.get("version", ""))
         console.print(_line("Server", f"{name} {version}".strip()))
-    console.print(_line("Protocol", f"{n.version} ({n.era.value})"))
-    console.print(_line("Offers", ", ".join(sorted(n.capabilities)) or "nothing declared"))
+    console.print(_line("Protocol", f"{safe_text(n.version)} ({n.era.value})"))
+    offers = ", ".join(safe_text(name) for name in sorted(n.capabilities))
+    console.print(_line("Offers", offers or "nothing declared"))
 
     console.print(Text("\nHow the version was chosen", style="bold"))
     for line in n.evidence:
-        console.print(Text(f"  • {safe_text(line)}"))
+        console.print(Text(f"  \u2022 {safe_text(line)}"))
 
     _render_items(console, "Tools", report.inventory.tools, "name")
     _render_items(console, "Resources", report.inventory.resources, "uri")
@@ -66,7 +70,7 @@ def render_terminal(report: Report, console: Console) -> None:
     if report.inventory.notes:
         console.print(Text("\nListing problems", style="bold yellow"))
         for note in report.inventory.notes:
-            console.print(Text(f"  • {safe_text(note)}"))
+            console.print(Text(f"  \u2022 {safe_text(note)}"))
 
     _render_outcomes(console, report.outcomes)
     _render_calls(console, report.calls)
@@ -126,5 +130,10 @@ def _render_summary(console: Console, report: Report) -> None:
     )
     if worst is not None:
         summary += f" (worst: {worst.label})"
-    style = "red" if worst is not None and worst >= Severity.HIGH else "green"
+    if worst is not None and worst >= Severity.HIGH:
+        style = "red"
+    elif counts[Status.ERROR] or worst is not None:
+        style = "yellow"
+    else:
+        style = "green"
     console.print(Text(f"Result: {summary}", style=f"bold {style}"))

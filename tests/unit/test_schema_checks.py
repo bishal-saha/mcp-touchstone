@@ -327,13 +327,21 @@ def test_non_string_schema_uri_is_a_problem_not_a_crash() -> None:
     assert dialect_problem({"type": "object", "$schema": 5}) == "$schema must be a string, got 5"
 
 
-def test_old_servers_may_use_draft_07_without_saying_so() -> None:
-    draft7 = {
-        "type": "object",
-        "properties": {"n": {"type": "number", "exclusiveMinimum": True, "minimum": 0}},
-    }
-    assert dialect_problem(draft7) is not None
-    assert dialect_problem(draft7, legacy_default=True) is None
+@pytest.mark.parametrize(
+    "older",
+    [
+        # draft-07 tuple validation: "items" as a list (2020-12 uses prefixItems)
+        {"type": "object", "properties": {"p": {"type": "array", "items": [{"type": "number"}]}}},
+        # draft-04 boolean exclusiveMinimum (Pydantic v1 era)
+        {
+            "type": "object",
+            "properties": {"n": {"type": "number", "exclusiveMinimum": True, "minimum": 0}},
+        },
+    ],
+)
+def test_old_servers_may_use_older_dialects_without_saying_so(older: dict[str, Any]) -> None:
+    assert dialect_problem(older) is not None
+    assert dialect_problem(older, legacy_default=True) is None
 
 
 async def test_schm_002_on_a_2025_06_18_server_accepts_draft_07() -> None:

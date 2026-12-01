@@ -1,10 +1,11 @@
 import sys
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from mcp_touchstone import __version__
-from mcp_touchstone.cli.main import app
+from mcp_touchstone.cli.main import app, parse_headers
 
 runner = CliRunner()
 ECHO = [sys.executable, str(Path(__file__).parent.parent / "fixtures" / "echo_server.py")]
@@ -88,3 +89,25 @@ def test_unknown_suite_exits_two() -> None:
     result = runner.invoke(app, ["run", "--suite", "nope", "--", *ECHO])
     assert result.exit_code == 2
     assert "unknown suite(s): nope" in result.output
+
+
+# p5-s01: --header
+
+
+def test_parse_headers() -> None:
+    assert parse_headers(["Authorization: Bearer a:b", "X-Env:test"]) == {
+        "Authorization": "Bearer a:b",
+        "X-Env": "test",
+    }
+
+
+@pytest.mark.parametrize("bad", ["NoColon", ": value", "Bad Name: x", "X-Empty:", "X: a\nb"])
+def test_parse_headers_rejects(bad: str) -> None:
+    with pytest.raises(ValueError):
+        parse_headers([bad])
+
+
+def test_header_needs_url() -> None:
+    result = runner.invoke(app, ["run", "--header", "X: y", "--", "python", "x.py"])
+    assert result.exit_code == 2
+    assert "HTTP servers" in result.output

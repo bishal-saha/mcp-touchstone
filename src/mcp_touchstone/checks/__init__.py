@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
 from typing import ClassVar
@@ -78,6 +79,8 @@ class Context:
     session: Session
     inventory: Inventory
     fuzz_budget: int = 200  # most tools/call requests MCP-ROB-002 may send in one run
+    # Opens a second, independent session to the same server (MCP-SEC-003); None in unit tests.
+    reconnect: Callable[[], AbstractAsyncContextManager[Session]] | None = None
 
 
 class Check(ABC):

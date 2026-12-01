@@ -12,6 +12,7 @@ import sys
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from urllib.parse import urlsplit
 
 MODERN = "2026-07-28"
 LEGACY = "2025-11-25"
@@ -158,10 +159,24 @@ def header_problem(headers: Any, message: dict[str, Any]) -> str | None:
     return None
 
 
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+
+
+def origin_allowed(origin: str | None) -> bool:
+    """No Origin (not a browser) or a local page; anything else could be DNS rebinding."""
+    if origin is None:
+        return True
+    try:
+        return urlsplit(origin).hostname in LOCAL_HOSTS
+    except ValueError:
+        return False
+
+
 def serve_http(
     handlers: dict[str, Handler],
     *,
     validate_headers: bool = True,
+    check_origin: bool = True,
     get_status: int = 405,
     session_id: str | None = None,
     legacy: bool = False,
@@ -205,13 +220,25 @@ def serve_http(
             self.end_headers()
             self.wfile.write(data)
 
+        def origin_refused(self) -> bool:
+            """Spec: an invalid Origin MUST get 403 (the body may be an error with no id)."""
+            if not check_origin or origin_allowed(self.headers.get("Origin")):
+                return False
+            error = {"code": -32600, "message": "Origin not allowed"}
+            self.send(403, {"jsonrpc": "2.0", "error": error}, {})
+            return True
+
         def do_GET(self) -> None:
+            if self.origin_refused():
+                return
             self.send(get_status, None, {})
 
         def do_DELETE(self) -> None:
             self.send(200 if legacy else 405, None, {})
 
         def do_POST(self) -> None:
+            if self.origin_refused():
+                return
             raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             try:
                 message = json.loads(raw)

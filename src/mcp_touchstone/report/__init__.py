@@ -8,7 +8,8 @@ SARIF and JUnit writers all start from the same object.
 from __future__ import annotations
 
 import shlex
-from contextlib import AsyncExitStack
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 
 from mcp_touchstone import __version__
@@ -25,7 +26,14 @@ from mcp_touchstone.inventory import Inventory, collect_inventory
 from mcp_touchstone.official import OFFICIAL_PACKAGE, OFFICIAL_TIMEOUT, run_official
 from mcp_touchstone.protocol import LATEST_LEGACY, LATEST_MODERN, Era
 from mcp_touchstone.sandbox import SandboxedStdioConnection, SandboxSpec
-from mcp_touchstone.session import Negotiation, NegotiationError, Profile, ToolPolicy, negotiate
+from mcp_touchstone.session import (
+    Negotiation,
+    NegotiationError,
+    Profile,
+    Session,
+    ToolPolicy,
+    negotiate,
+)
 from mcp_touchstone.transport import Connection, TransportError
 from mcp_touchstone.transport.http import HttpConnection
 from mcp_touchstone.transport.stdio import StdioConnection
@@ -37,10 +45,13 @@ class Target:
 
     command: list[str] | None = None
     url: str | None = None
+    headers: dict[str, str] | None = None  # sent with every HTTP request (--header)
 
     def __post_init__(self) -> None:
         if (self.command is None) == (self.url is None):
             raise ValueError("give either a command or a URL")
+        if self.headers and self.url is None:
+            raise ValueError("headers apply to HTTP servers only")
 
     def describe(self) -> str:
         return self.url if self.url is not None else shlex.join(self.command or [])
@@ -109,16 +120,15 @@ async def run_target(
     if sandboxed and target.command is None:
         raise ValueError("--mode sandbox runs stdio servers only")
     sandbox = sandbox or SandboxSpec()
-    conn: Connection
-    if target.command is not None and sandboxed:
-        try:
-            conn = SandboxedStdioConnection(target.command, sandbox)
-        except ValueError as exc:  # no image for this command
-            raise RunFailed(str(exc)) from exc
-    elif target.command is not None:
-        conn = StdioConnection(target.command)
-    else:
-        conn = HttpConnection(target.url or "")
+    conn = _connect(target, sandbox if sandboxed else None)
+
+    @asynccontextmanager
+    async def reconnect() -> AsyncIterator[Session]:
+        """A fresh connection, opened exactly like the first one (same sandbox, same headers)."""
+        again = _connect(target, sandbox if sandboxed else None)
+        async with again:
+            yield await negotiate(again, profile=profile, timeout=timeout)
+
     async with AsyncExitStack() as stack:
         try:
             await stack.enter_async_context(conn)
@@ -129,7 +139,9 @@ async def run_target(
             raise RunFailed(str(exc), [], _stderr(conn)) from exc
         inventory = await collect_inventory(session, timeout=timeout)
         session.allowed_tools = policy.allowed(inventory.tools, conn.kind)
-        ctx = Context(session=session, inventory=inventory, fuzz_budget=fuzz_budget)
+        ctx = Context(
+            session=session, inventory=inventory, fuzz_budget=fuzz_budget, reconnect=reconnect
+        )
         outcomes = await run_checks(ctx, [c for c in selected if not c.late])
         outcomes += await run_checks(ctx, [c for c in selected if c.late])
     # The connection is closed now; some checks look at how the server shut down.
@@ -155,6 +167,17 @@ async def run_target(
         stderr_tail=_stderr(conn),
         official_ran=official is not None and target.url is not None,
     )
+
+
+def _connect(target: Target, sandbox: SandboxSpec | None) -> StdioConnection | HttpConnection:
+    if target.command is not None and sandbox is not None:
+        try:
+            return SandboxedStdioConnection(target.command, sandbox)
+        except ValueError as exc:  # no image for this command
+            raise RunFailed(str(exc)) from exc
+    if target.command is not None:
+        return StdioConnection(target.command)
+    return HttpConnection(target.url or "", headers=target.headers)
 
 
 def _stderr(conn: Connection) -> str:

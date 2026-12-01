@@ -50,6 +50,20 @@ class SeverityChoice(StrEnum):
     critical = "critical"
 
 
+def parse_headers(values: list[str]) -> dict[str, str]:
+    """``["Authorization: Bearer x"]`` → ``{"Authorization": "Bearer x"}``; bad input raises."""
+    headers: dict[str, str] = {}
+    for value in values:
+        name, sep, content = value.partition(":")
+        name, content = name.strip(), content.strip()
+        if not sep or not name or any(c.isspace() for c in name) or not content:
+            raise ValueError(f'--header must look like "Name: value", got {value!r}')
+        if any(ord(c) < 0x20 or ord(c) == 0x7F for c in name + content):
+            raise ValueError(f"--header {name!r} contains a control character")
+        headers[name] = content
+    return headers
+
+
 def _version(value: bool) -> None:
     if value:
         typer.echo(f"mcp-touchstone {__version__}")
@@ -120,7 +134,15 @@ def run(
     suite: Annotated[
         list[str] | None,
         typer.Option(
-            help="Run only this suite (repeatable): conformance, deprecation, schema, transport."
+            help="Run only this suite (repeatable): conformance, deprecation, failure, "
+            "robustness, schema, security, transport."
+        ),
+    ] = None,
+    header: Annotated[
+        list[str] | None,
+        typer.Option(
+            help='HTTP header sent with every request, e.g. "Authorization: Bearer ..." '
+            "(repeatable; HTTP only)."
         ),
     ] = None,
 ) -> None:
@@ -154,11 +176,19 @@ def run(
             "on a server you own."
         )
         raise typer.Exit(2)
+    try:
+        headers = parse_headers(header or [])
+    except ValueError as exc:
+        console.print(str(exc))
+        raise typer.Exit(2) from None
+    if headers and not url:
+        console.print("--header applies to HTTP servers (--url) only.")
+        raise typer.Exit(2)
     policy = ToolPolicy(mode=mode.value, allow=frozenset(allow_tool or ()), owner=i_own_this_server)
     sandbox = SandboxSpec(
         image=sandbox_image, mount=None if sandbox_mount == "none" else sandbox_mount
     )
-    target = Target(command=list(command)) if command else Target(url=url)
+    target = Target(command=list(command)) if command else Target(url=url, headers=headers)
     try:
         report = anyio.run(
             lambda: run_target(

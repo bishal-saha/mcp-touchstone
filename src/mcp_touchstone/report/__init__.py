@@ -73,6 +73,7 @@ class Report:
     tool_calls: dict[str, int] = field(default_factory=dict)  # tool name -> inputs sent
     sandbox: str | None = None  # how the server was isolated, when it was
     judge: str | None = None  # what the --judge did (calls, text sent, spend)
+    source: str | None = None  # file SARIF results point at (--sarif-location)
 
     def findings(self) -> list[Finding]:
         return [finding for outcome in self.outcomes for finding in outcome.findings]

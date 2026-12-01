@@ -100,6 +100,10 @@ class Check(ABC):
     # True: calls tools or stresses the server, so it runs after every other check: a crash it
     # causes cannot hide the other results.
     late: ClassVar[bool] = False
+    # OWASP MCP Top 10 (2025, beta) identifiers this check relates to, e.g. ("MCP03",): SARIF tags.
+    owasp: ClassVar[tuple[str, ...]] = ()
+    # How often a finding is a real problem: "high" for rule checks, lower for heuristics (SARIF).
+    precision: ClassVar[str] = "high"
 
     @abstractmethod
     async def run(self, ctx: Context) -> list[Finding]:

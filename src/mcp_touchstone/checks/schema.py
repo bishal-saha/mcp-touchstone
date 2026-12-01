@@ -661,6 +661,7 @@ class NoSecretsInHeaders(Check):
     """
 
     id = "MCP-SCHM-005"
+    owasp = ("MCP01",)
     title = "no sensitive parameters in x-mcp-header"
     suite = "schema"
     severity = Severity.MEDIUM

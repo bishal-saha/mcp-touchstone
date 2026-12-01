@@ -59,6 +59,8 @@ class ToolPoisoning(Check):
     """
 
     id = "MCP-SEC-001"
+    owasp = ("MCP03", "MCP06")
+    precision = "medium"
     title = "no hidden instructions in tool metadata"
     suite = "security"
     severity = Severity.HIGH
@@ -179,6 +181,7 @@ class ToolsStableInSession(Check):
     """
 
     id = "MCP-SEC-002"
+    owasp = ("MCP03",)
     title = "tools do not change within a session"
     suite = "security"
     severity = Severity.HIGH
@@ -251,6 +254,7 @@ class ToolsStableAcrossConnections(Check):
     """
 
     id = "MCP-SEC-003"
+    owasp = ("MCP03",)
     title = "tools are the same after a reconnect (and match the pins)"
     suite = "security"
     severity = Severity.HIGH
@@ -329,6 +333,7 @@ class LeakyErrors(Check):
     """
 
     id = "MCP-SEC-005"
+    owasp = ("MCP01", "MCP10")
     title = "errors do not leak secrets or internals"
     suite = "security"
     severity = Severity.HIGH
@@ -399,6 +404,7 @@ class InjectionCanaries(Check):
     """
 
     id = "MCP-SEC-004"
+    owasp = ("MCP05",)
     title = "string arguments cannot reach files, shell or network"
     suite = "security"
     severity = Severity.CRITICAL

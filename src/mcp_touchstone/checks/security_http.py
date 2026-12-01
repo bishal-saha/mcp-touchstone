@@ -85,6 +85,7 @@ class OriginValidated(Check):
     """
 
     id = "MCP-SEC-006"
+    owasp = ("MCP07",)
     title = "foreign Origin is refused with 403"
     suite = "security"
     severity = Severity.HIGH
@@ -126,6 +127,7 @@ class PublicServerAuthenticated(Check):
     """
 
     id = "MCP-SEC-007"
+    owasp = ("MCP07",)
     title = "a public server requires authentication"
     suite = "security"
     severity = Severity.MEDIUM
@@ -169,6 +171,7 @@ class AuthenticationEnforced(Check):
     """
 
     id = "MCP-SEC-008"
+    owasp = ("MCP07",)
     title = "authentication is enforced"
     suite = "security"
     severity = Severity.HIGH
@@ -255,6 +258,7 @@ class ProtectedResourceMetadata(Check):
     """
 
     id = "MCP-SEC-009"
+    owasp = ("MCP07",)
     title = "OAuth protected-resource metadata is discoverable and coherent"
     suite = "security"
     severity = Severity.HIGH

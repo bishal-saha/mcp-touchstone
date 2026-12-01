@@ -22,6 +22,7 @@ from mcp_touchstone.judge import DEFAULT_BUDGET_USD, DEFAULT_MODEL, make_judge
 from mcp_touchstone.official import OFFICIAL_PACKAGE
 from mcp_touchstone.report import OfficialOptions, RunFailed, Target, run_target
 from mcp_touchstone.report.json_report import render_json
+from mcp_touchstone.report.sarif import default_source
 from mcp_touchstone.report.terminal import render_terminal, safe_text
 from mcp_touchstone.report.writers import WRITERS, parse_report_option, write_reports
 from mcp_touchstone.sandbox import SandboxSpec
@@ -181,6 +182,13 @@ def run(
             "Formats: " + ", ".join(sorted(WRITERS)) + ".",
         ),
     ] = None,
+    sarif_location: Annotated[
+        str | None,
+        typer.Option(
+            help="File (relative to this folder) that SARIF results point at. Default: the "
+            "server's entry file from the command, else mcp-touchstone.toml or README.md."
+        ),
+    ] = None,
     output_format: Annotated[
         FormatChoice,
         typer.Option("--format", help="What to print on stdout: the terminal report, or JSON."),
@@ -272,6 +280,7 @@ def run(
             for line in exc.stderr_tail.strip().splitlines()[-10:]:
                 console.print(Text(f"  │ {safe_text(line)}", style="dim"))
         raise typer.Exit(2) from None
+    report.source = sarif_location or default_source(list(command) if command else None)
     if output_format is FormatChoice.json:
         typer.echo(render_json(report), nl=False)
     else:

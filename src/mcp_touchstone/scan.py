@@ -160,6 +160,10 @@ def aggregate(outcomes: list[ServerOutcome], *, version: str, date: str) -> str:
             suites[suite] += 1
     clean = sum(1 for o in tested if not o.failing())
     lines = [
+        "> **Hold:** do not publish this until the private reports from this scan have been sent "
+        "to the",
+        "> maintainers. The server list is public and short, so even counts point at projects.",
+        "",
         f"# Ecosystem scan, {date}",
         "",
         f"mcp-touchstone {version}, `--mode sandbox` (no network, read-only root). "

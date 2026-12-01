@@ -32,6 +32,20 @@ _SENTINEL_PREFIX, _SENTINEL_SUFFIX = "=?base64?", "?="
 
 
 @dataclass
+class Exchange:
+    """One request a session sent and what came back (``reply`` is None if the transport failed)."""
+
+    method: str
+    params: dict[str, Any] | None
+    reply: Reply | None
+    error: str | None = None
+    probe: bool = False
+
+
+_DEFAULT: Any = object()  # marker: "use the normal _meta"
+
+
+@dataclass
 class Negotiation:
     era: Era
     version: str
@@ -106,6 +120,7 @@ class Session:
         self.negotiation = negotiation
         self.timeout = timeout
         self.allow_unsafe = allow_unsafe
+        self.history: list[Exchange] = []
 
     @property
     def era(self) -> Era:
@@ -114,9 +129,45 @@ class Session:
     async def call(
         self, method: str, params: dict[str, Any] | None = None, *, timeout: float | None = None
     ) -> Reply:
+        """Send a request the way the agreed era expects it."""
+        self._refuse_unsafe(method)
+        params, headers = self._prepare(method, params, self.negotiation.version)
+        return await self._send(method, params, headers, timeout, probe=False)
+
+    async def probe(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        version: str | None = None,
+        meta: dict[str, Any] | None = _DEFAULT,
+        headers: dict[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> Reply:
+        """Send a deliberately unusual request for a check.
+
+        ``version`` changes the protocol version in ``_meta`` (and the HTTP header); ``meta``
+        replaces ``_meta`` entirely (``None`` sends none); ``headers`` replace the computed HTTP
+        headers. Unsafe methods are refused exactly as in ``call``.
+        """
+        self._refuse_unsafe(method)
+        prepared, computed = self._prepare(method, params, version or self.negotiation.version)
+        if meta is not _DEFAULT:
+            prepared = {k: v for k, v in (prepared or {}).items() if k != "_meta"}
+            if meta is not None:
+                prepared["_meta"] = meta
+            prepared = prepared or None
+        return await self._send(
+            method, prepared, headers if headers is not None else computed, timeout, probe=True
+        )
+
+    def _refuse_unsafe(self, method: str) -> None:
         if method in UNSAFE_METHODS and not self.allow_unsafe:
             raise UnsafeCallError(f"{method} is not allowed in safe mode")
-        version = self.negotiation.version
+
+    def _prepare(
+        self, method: str, params: dict[str, Any] | None, version: str
+    ) -> tuple[dict[str, Any] | None, dict[str, str]]:
         headers: dict[str, str] = {}
         if self.era is Era.MODERN:
             params = dict(params or {})
@@ -125,9 +176,26 @@ class Session:
                 headers = modern_headers(method, params, version)
         elif self.conn.kind == "http":
             headers = {"MCP-Protocol-Version": version}
-        return await self.conn.request(
-            method, params, timeout=timeout or self.timeout, headers=headers or None
-        )
+        return params, headers
+
+    async def _send(
+        self,
+        method: str,
+        params: dict[str, Any] | None,
+        headers: dict[str, str],
+        timeout: float | None,
+        *,
+        probe: bool,
+    ) -> Reply:
+        try:
+            reply = await self.conn.request(
+                method, params, timeout=timeout or self.timeout, headers=headers or None
+            )
+        except TransportError as exc:
+            self.history.append(Exchange(method, params, None, str(exc), probe))
+            raise
+        self.history.append(Exchange(method, params, reply, None, probe))
+        return reply
 
     async def aclose(self) -> None:
         await self.conn.aclose()

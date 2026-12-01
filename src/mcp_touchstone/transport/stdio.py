@@ -87,6 +87,9 @@ class StdioConnection:
         self._tasks: TaskGroup | None = None
         self._closed_reason: str | None = None
         self._closed = False
+        # How the server stopped when we closed: it exited on its own when stdin closed ("eof"),
+        # needed SIGTERM ("terminate") or SIGKILL ("kill"), or had already exited ("exited").
+        self.shutdown: Literal["eof", "terminate", "kill", "exited"] | None = None
 
     # -- lifecycle -------------------------------------------------------------------------------
 
@@ -131,6 +134,13 @@ class StdioConnection:
             return
         self._closed = True
         process = self._process
+        stages: dict[signal.Signals | None, Literal["eof", "terminate", "kill"]] = {
+            None: "eof",
+            signal.SIGTERM: "terminate",
+            signal.SIGKILL: "kill",
+        }
+        if process.returncode is not None:
+            self.shutdown = "exited"
         with anyio.CancelScope(shield=True):
             try:
                 if process.stdin is not None:
@@ -143,6 +153,8 @@ class StdioConnection:
                 with anyio.move_on_after(self.grace_seconds):
                     await process.wait()
                 if process.returncode is not None:
+                    if self.shutdown is None:
+                        self.shutdown = stages[stop]
                     break
             self._signal(process, signal.SIGKILL)
             self._fail_pending("connection closed")

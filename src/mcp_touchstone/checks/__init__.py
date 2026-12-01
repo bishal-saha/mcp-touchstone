@@ -79,6 +79,8 @@ class Check(ABC):
     spec_ref: ClassVar[str]
     eras: ClassVar[frozenset[Era]] = ALL_ERAS
     transports: ClassVar[frozenset[str]] = ALL_TRANSPORTS
+    # True: runs after the connection is closed (e.g. to see how the server shut down).
+    after_close: ClassVar[bool] = False
 
     @abstractmethod
     async def run(self, ctx: Context) -> list[Finding]:
@@ -122,9 +124,14 @@ def _skip_reason(check: type[Check], ctx: Context) -> str | None:
     return None
 
 
-async def run_checks(ctx: Context, checks: Iterable[type[Check]]) -> list[Outcome]:
+async def run_checks(
+    ctx: Context, checks: Iterable[type[Check]], *, after_close: bool = False
+) -> list[Outcome]:
+    """Run the checks whose ``after_close`` matches; the rest are left for the other pass."""
     outcomes: list[Outcome] = []
     for check in checks:
+        if check.after_close is not after_close:
+            continue
         outcome = Outcome(check.id, check.title, check.suite, Status.PASSED)
         reason = _skip_reason(check, ctx)
         if reason is not None:

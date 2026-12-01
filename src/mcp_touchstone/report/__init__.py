@@ -95,7 +95,11 @@ async def run_target(target: Target, *, profile: Profile = "auto", timeout: floa
         except TransportError as exc:
             raise RunFailed(str(exc), [], _stderr(conn)) from exc
         inventory = await collect_inventory(session, timeout=timeout)
-        outcomes = await run_checks(Context(session=session, inventory=inventory), all_checks())
+        ctx = Context(session=session, inventory=inventory)
+        outcomes = await run_checks(ctx, all_checks())
+    # The connection is closed now; some checks look at how the server shut down.
+    outcomes += await run_checks(ctx, all_checks(), after_close=True)
+    outcomes.sort(key=lambda outcome: outcome.check_id)
     return Report(
         tool_version=__version__,
         target=target.describe(),

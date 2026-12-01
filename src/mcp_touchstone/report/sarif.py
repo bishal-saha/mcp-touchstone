@@ -116,6 +116,9 @@ def _result(finding: Finding, rule_index: int, source: str) -> dict[str, Any]:
         "partialFingerprints": {"primaryLocationLineHash": fingerprint(finding)},
         "properties": {"severity": finding.severity.label},
     }
+    if finding.accepted:
+        # Shown on GitHub as dismissed, with the reason, instead of disappearing.
+        result["suppressions"] = [{"kind": "external", "justification": finding.accepted}]
     return result
 
 

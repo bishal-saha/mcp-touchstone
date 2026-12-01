@@ -77,6 +77,7 @@ def render_terminal(report: Report, console: Console) -> None:
 
     _render_outcomes(console, report.outcomes)
     _render_calls(console, report.calls, report.tool_calls, official_ran=report.official_ran)
+    _render_notes(console, report)
     _render_summary(console, report)
 
 
@@ -111,8 +112,11 @@ def _render_outcomes(console: Console, outcomes: list[Outcome]) -> None:
                 line.append(f"  ({safe_text(outcome.reason)})", style="dim")
             console.print(line)
             for finding in outcome.findings:
-                detail = Text(f"        [{finding.severity.label}] ", style="red")
+                style = "dim" if finding.accepted else "red"
+                detail = Text(f"        [{finding.severity.label}] ", style=style)
                 detail.append(safe_text(finding.message))
+                if finding.accepted:
+                    detail.append(f"  (accepted, {safe_text(finding.accepted)})", style="dim")
                 console.print(detail)
                 for evidence in safe_text(finding.evidence).splitlines():
                     console.print(Text(f"          │ {evidence}", style="dim"))
@@ -147,6 +151,20 @@ def _render_calls(
                 'expect the SDKs\' test fixture (the "everything server"); a real server can fail '
                 "those without a defect. Official failures are medium at most, info when the suite "
                 "does not score them.",
+                style="yellow",
+            )
+        )
+
+
+def _render_notes(console: Console, report: Report) -> None:
+    accepted = sum(1 for finding in report.findings() if finding.accepted)
+    if accepted:
+        console.print(Text(f"Accepted findings (not counted): {accepted}", style="dim"))
+    for entry in report.unused_ignores:
+        console.print(
+            Text(
+                f"Config [[ignore]] {safe_text(entry)} matched nothing: if the problem is fixed, "
+                "remove the entry.",
                 style="yellow",
             )
         )

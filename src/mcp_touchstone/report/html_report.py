@@ -69,9 +69,15 @@ def _outcome(outcome: Outcome) -> str:
         parts.append(f' <span class="reason">({esc(outcome.reason)})</span>')
     for finding in outcome.findings:
         label = finding.severity.label
+        accepted = (
+            f' <span class="reason">(accepted, {esc(finding.accepted)})</span>'
+            if finding.accepted
+            else ""
+        )
         parts.append(
-            f'<details open><summary><span class="sev sev-{label}">{label}</span> '
-            f"{esc(finding.message)}</summary>"
+            f"<details{'' if finding.accepted else ' open'}><summary>"
+            f'<span class="sev sev-{label}">{label}</span> '
+            f"{esc(finding.message)}{accepted}</summary>"
         )
         if finding.evidence:
             parts.append(f"<pre>{esc(finding.evidence)}</pre>")

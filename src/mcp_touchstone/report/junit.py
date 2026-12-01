@@ -25,7 +25,7 @@ def xml_text(value: object) -> str:
 
 def _counts(outcomes: list[Outcome]) -> dict[str, str]:
     def count(status: Status) -> str:
-        return str(sum(1 for o in outcomes if o.status is status))
+        return str(sum(1 for o in outcomes if o.status is status and not _all_accepted(o)))
 
     return {
         "tests": str(len(outcomes)),
@@ -33,6 +33,10 @@ def _counts(outcomes: list[Outcome]) -> dict[str, str]:
         "errors": count(Status.ERROR),
         "skipped": count(Status.SKIPPED),
     }
+
+
+def _all_accepted(outcome: Outcome) -> bool:
+    return bool(outcome.findings) and all(f.accepted for f in outcome.findings)
 
 
 def _testcase(parent: ET.Element, outcome: Outcome) -> None:
@@ -44,7 +48,17 @@ def _testcase(parent: ET.Element, outcome: Outcome) -> None:
             "name": xml_text(f"{outcome.check_id} {outcome.title}"),
         },
     )
-    if outcome.status is Status.FAILED:
+    open_findings = [f for f in outcome.findings if f.accepted is None]
+    if outcome.status is Status.FAILED and not open_findings:
+        # Every finding is accepted: a pass for CI, with the reasons kept in the output.
+        out = ET.SubElement(case, "system-out")
+        out.text = xml_text(
+            "\n".join(
+                f"accepted [{f.severity.label}] {f.message} ({f.accepted})"
+                for f in outcome.findings
+            )
+        )
+    elif outcome.status is Status.FAILED:
         worst = max(outcome.findings, key=lambda f: f.severity, default=None)
         lines = [
             f"[{f.severity.label}] {f.message}" + (f"\n    {f.evidence}" if f.evidence else "")

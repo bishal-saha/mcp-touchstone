@@ -61,6 +61,7 @@ def to_dict(report: Report) -> dict[str, Any]:
             "calls": report.calls,
             "toolCalls": report.tool_calls,
             "summary": summary(report),
+            "unusedIgnores": report.unused_ignores,
             "outcomes": [
                 {
                     "id": o.check_id,
@@ -74,6 +75,7 @@ def to_dict(report: Report) -> dict[str, Any]:
                             "message": f.message,
                             "evidence": f.evidence,
                             "fingerprint": fingerprint(f),
+                            "accepted": f.accepted,
                         }
                         for f in o.findings
                     ],

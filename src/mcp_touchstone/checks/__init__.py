@@ -54,6 +54,9 @@ class Finding:
     severity: Severity
     message: str
     evidence: str = ""
+    # Why this finding is accepted (an [[ignore]] in the config file, or a known one in the
+    # baseline): it is still reported, but never fails the run.
+    accepted: str | None = None
 
 
 @dataclass

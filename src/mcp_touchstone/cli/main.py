@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import anyio
 import typer
@@ -17,10 +17,11 @@ from rich.text import Text
 
 from mcp_touchstone import __version__
 from mcp_touchstone.checks import Severity, all_checks, select_checks
+from mcp_touchstone.config import Config, ConfigError, find_config, load_config
 from mcp_touchstone.docs import write_docs
 from mcp_touchstone.judge import DEFAULT_BUDGET_USD, DEFAULT_MODEL, make_judge
 from mcp_touchstone.official import OFFICIAL_PACKAGE
-from mcp_touchstone.report import OfficialOptions, RunFailed, Target, run_target
+from mcp_touchstone.report import OfficialOptions, RunFailed, Target, apply_ignores, run_target
 from mcp_touchstone.report.json_report import render_json
 from mcp_touchstone.report.sarif import default_source
 from mcp_touchstone.report.terminal import render_terminal, safe_text
@@ -95,6 +96,46 @@ def main(
     """Conformance, robustness and security tests for MCP servers."""
 
 
+DEFAULTS: dict[str, Any] = {
+    "profile": "auto",
+    "timeout": 10.0,
+    "fail_on": "high",
+    "mode": "safe",
+    "allow_tools": [],
+    "suites": [],
+    "fuzz_budget": 200,
+    "judge": "off",
+    "judge_model": DEFAULT_MODEL,
+    "judge_budget_usd": DEFAULT_BUDGET_USD,
+    "pins": None,
+    "sandbox_image": None,
+    "sandbox_mount": ".",
+    "sarif_location": None,
+    "headers": {},
+    "reports": {},
+}
+
+
+def resolve(given: dict[str, Any], config: Config) -> dict[str, Any]:
+    """Command line > config file > defaults. ``given`` holds only what was typed (no Nones)."""
+    settings = {**DEFAULTS, **config.run}
+    if "command" in given or "url" in given:  # a target on the command line replaces the file's
+        settings.pop("command", None)
+        settings.pop("url", None)
+    for key, value in given.items():
+        if key == "headers":
+            settings["headers"] = {**settings["headers"], **value}
+        elif key == "reports":
+            settings["reports"] = {**settings["reports"], **value}
+        else:
+            settings[key] = value
+    return settings
+
+
+class UsageError(Exception):
+    """Bad arguments or settings: exit code 2 with this message."""
+
+
 @app.command()
 def run(
     command: Annotated[
@@ -102,13 +143,28 @@ def run(
         typer.Argument(help="Command that starts a stdio server; put it after --"),
     ] = None,
     url: Annotated[str | None, typer.Option(help="URL of a Streamable HTTP server.")] = None,
+    config_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--config",
+            help="Config file (default: ./mcp-touchstone.toml if it exists). The command line "
+            "wins over it.",
+        ),
+    ] = None,
+    no_config: Annotated[
+        bool, typer.Option(help="Ignore ./mcp-touchstone.toml even if it exists.")
+    ] = False,
     profile: Annotated[
-        ProfileChoice, typer.Option(help="Spec era: detect it, or force modern or legacy.")
-    ] = ProfileChoice.auto,
-    timeout: Annotated[float, typer.Option(min=0.1, help="Seconds to wait for each reply.")] = 10.0,
+        ProfileChoice | None,
+        typer.Option(help="Spec era: detect it (auto, default), or force modern or legacy."),
+    ] = None,
+    timeout: Annotated[
+        float | None, typer.Option(min=0.1, help="Seconds to wait for each reply (default 10).")
+    ] = None,
     fail_on: Annotated[
-        SeverityChoice, typer.Option(help="Exit 1 if any finding is at least this severe.")
-    ] = SeverityChoice.high,
+        SeverityChoice | None,
+        typer.Option(help="Exit 1 if any open finding is at least this severe (default high)."),
+    ] = None,
     with_official: Annotated[
         bool, typer.Option(help="Also run the official MCP conformance suite (HTTP only).")
     ] = False,
@@ -123,22 +179,26 @@ def run(
         str, typer.Option(help="npm package (and version) of the official suite.")
     ] = OFFICIAL_PACKAGE,
     mode: Annotated[
-        ModeChoice,
+        ModeChoice | None,
         typer.Option(
-            help="safe: call only read-only tools. sandbox: run a stdio server in Docker "
-            "(no network, read-only) and allow every tool."
+            help="safe (default): call only read-only tools. sandbox: run a stdio server in "
+            "Docker (no network, read-only) and allow every tool."
         ),
-    ] = ModeChoice.safe,
+    ] = None,
     sandbox_image: Annotated[
         str | None,
         typer.Option(help="Docker image for --mode sandbox (default: from the command)."),
     ] = None,
     sandbox_mount: Annotated[
-        str, typer.Option(help="Folder mounted read-only at /work in the sandbox, or 'none'.")
-    ] = ".",
+        str | None,
+        typer.Option(
+            help="Folder mounted read-only at /work in the sandbox (default .), or 'none'."
+        ),
+    ] = None,
     fuzz_budget: Annotated[
-        int, typer.Option(min=0, help="Most tool calls the input fuzzer may make in one run.")
-    ] = 200,
+        int | None,
+        typer.Option(min=0, help="Most tool calls the input fuzzer may make in one run (200)."),
+    ] = None,
     allow_tool: Annotated[
         list[str] | None,
         typer.Option(
@@ -154,19 +214,23 @@ def run(
         ),
     ] = None,
     judge: Annotated[
-        JudgeChoice,
+        JudgeChoice | None,
         typer.Option(
-            help="Who decides borderline tool-poisoning signs: off (a person, from the report), "
-            "mock (offline stand-in), claude (sends that text to the Claude API; needs "
+            help="Who decides borderline tool-poisoning signs: off (default: a person, from the "
+            "report), mock (offline stand-in), claude (sends that text to the Claude API; needs "
             "ANTHROPIC_API_KEY)."
         ),
-    ] = JudgeChoice.off,
-    judge_model: Annotated[str, typer.Option(help="Claude model for --judge claude.")] = (
-        DEFAULT_MODEL
-    ),
+    ] = None,
+    judge_model: Annotated[
+        str | None, typer.Option(help=f"Claude model for --judge claude ({DEFAULT_MODEL}).")
+    ] = None,
     judge_budget_usd: Annotated[
-        float, typer.Option(min=0.0, help="Hard cap in US dollars for --judge claude per run.")
-    ] = DEFAULT_BUDGET_USD,
+        float | None,
+        typer.Option(
+            min=0.0,
+            help=f"Hard cap in US dollars for --judge claude per run ({DEFAULT_BUDGET_USD}).",
+        ),
+    ] = None,
     pins: Annotated[
         Path | None,
         typer.Option(
@@ -201,74 +265,48 @@ def run(
         ),
     ] = None,
 ) -> None:
-    """Test one MCP server: `mcp-touchstone run -- npx my-server` or `--url http://.../mcp`."""
+    """Test one MCP server: `mcp-touchstone run -- npx my-server` or `--url http://.../mcp`,
+    or just `mcp-touchstone run` with the target in mcp-touchstone.toml."""
     console = Console(highlight=False)
-    if bool(command) == bool(url):
-        console.print("Give either a command after -- or --url, not both and not neither.")
-        raise typer.Exit(2)
-    official = None
-    if with_official:
-        if not url:
-            console.print(
-                "--with-official needs --url: the official suite tests HTTP servers only."
-            )
-            raise typer.Exit(2)
-        if not i_own_this_server:
-            console.print(
-                "--with-official calls the server's tools, which may change data. "
-                "Add --i-own-this-server if this is your own (test) server."
-            )
-            raise typer.Exit(2)
-        official = OfficialOptions(package=official_package)
     try:
-        select_checks(suite)
-    except ValueError as exc:
+        config = Config()
+        path = None if no_config else find_config(config_file)
+        if path is not None:
+            config = load_config(path)
+        given: dict[str, Any] = {
+            key: value
+            for key, value in {
+                "command": list(command) if command else None,
+                "url": url,
+                "profile": profile.value if profile else None,
+                "timeout": timeout,
+                "fail_on": fail_on.value if fail_on else None,
+                "mode": mode.value if mode else None,
+                "allow_tools": allow_tool or None,
+                "suites": suite or None,
+                "fuzz_budget": fuzz_budget,
+                "judge": judge.value if judge else None,
+                "judge_model": judge_model,
+                "judge_budget_usd": judge_budget_usd,
+                "pins": str(pins) if pins else None,
+                "sandbox_image": sandbox_image,
+                "sandbox_mount": sandbox_mount,
+                "sarif_location": sarif_location,
+                "headers": parse_headers(header) if header else None,
+                "reports": dict(parse_report_option(v) for v in report_file)
+                if report_file
+                else None,
+            }.items()
+            if value is not None
+        }
+        settings = resolve(given, config)
+        prepared = _prepare(settings, with_official, i_own_this_server, official_package)
+    except (ConfigError, UsageError, ValueError) as exc:
         console.print(str(exc))
         raise typer.Exit(2) from None
-    if mode is ModeChoice.sandbox and url:
-        console.print(
-            "--mode sandbox runs stdio servers only; for HTTP use --i-own-this-server "
-            "on a server you own."
-        )
-        raise typer.Exit(2)
+    target, run_options, reports = prepared
     try:
-        reports = [parse_report_option(value) for value in report_file or []]
-    except ValueError as exc:
-        console.print(str(exc))
-        raise typer.Exit(2) from None
-    try:
-        headers = parse_headers(header or [])
-    except ValueError as exc:
-        console.print(str(exc))
-        raise typer.Exit(2) from None
-    if headers and not url:
-        console.print("--header applies to HTTP servers (--url) only.")
-        raise typer.Exit(2)
-    try:
-        chosen_judge = make_judge(judge.value, model=judge_model, budget_usd=judge_budget_usd)
-    except ValueError as exc:
-        console.print(str(exc))
-        raise typer.Exit(2) from None
-    policy = ToolPolicy(mode=mode.value, allow=frozenset(allow_tool or ()), owner=i_own_this_server)
-    sandbox = SandboxSpec(
-        image=sandbox_image, mount=None if sandbox_mount == "none" else sandbox_mount
-    )
-    target = Target(command=list(command)) if command else Target(url=url, headers=headers)
-    try:
-        report = anyio.run(
-            lambda: run_target(
-                target,
-                profile=profile.value,
-                timeout=timeout,
-                official=official,
-                suites=suite,
-                policy=policy,
-                sandbox=sandbox,
-                fuzz_budget=fuzz_budget,
-                judge=chosen_judge,
-                pins=pins,
-            )
-        )
+        report = anyio.run(lambda: run_target(target, **run_options))
     except RunFailed as exc:
         console.print(
             Text(f"Could not test {target.describe()}: {safe_text(exc)}", style="bold red")
@@ -280,7 +318,8 @@ def run(
             for line in exc.stderr_tail.strip().splitlines()[-10:]:
                 console.print(Text(f"  │ {safe_text(line)}", style="dim"))
         raise typer.Exit(2) from None
-    report.source = sarif_location or default_source(list(command) if command else None)
+    apply_ignores(report, config.ignores)
+    report.source = settings["sarif_location"] or default_source(target.command)
     if output_format is FormatChoice.json:
         typer.echo(render_json(report), nl=False)
     else:
@@ -290,7 +329,67 @@ def run(
     except OSError as exc:
         console.print(Text(f"Could not write a report: {exc}", style="bold red"))
         raise typer.Exit(2) from None
-    raise typer.Exit(report.exit_code(Severity[fail_on.value.upper()]))
+    raise typer.Exit(report.exit_code(Severity[settings["fail_on"].upper()]))
+
+
+def _prepare(
+    settings: dict[str, Any], with_official: bool, owner: bool, official_package: str
+) -> tuple[Target, dict[str, Any], list[tuple[str, Path]]]:
+    """Check the resolved settings and turn them into run_target's arguments."""
+    command, url = settings.get("command"), settings.get("url")
+    if bool(command) == bool(url):
+        raise UsageError(
+            "Give either a command after -- or --url (or command/url in mcp-touchstone.toml), "
+            "not both and not neither."
+        )
+    official = None
+    if with_official:
+        if not url:
+            raise UsageError(
+                "--with-official needs --url: the official suite tests HTTP servers only."
+            )
+        if not owner:
+            raise UsageError(
+                "--with-official calls the server's tools, which may change data. "
+                "Add --i-own-this-server if this is your own (test) server."
+            )
+        official = OfficialOptions(package=official_package)
+    select_checks(settings["suites"])  # unknown suite names raise ValueError
+    if settings["mode"] == "sandbox" and url:
+        raise UsageError(
+            "--mode sandbox runs stdio servers only; for HTTP use --i-own-this-server "
+            "on a server you own."
+        )
+    if settings["headers"] and not url:
+        raise UsageError("--header (and [run] headers) apply to HTTP servers (--url) only.")
+    reports = []
+    for kind, path in settings["reports"].items():
+        reports.append(parse_report_option(f"{kind}={path}"))
+    chosen_judge = make_judge(
+        settings["judge"], model=settings["judge_model"], budget_usd=settings["judge_budget_usd"]
+    )
+    policy = ToolPolicy(
+        mode=settings["mode"], allow=frozenset(settings["allow_tools"]), owner=owner
+    )
+    mount = settings["sandbox_mount"]
+    sandbox = SandboxSpec(image=settings["sandbox_image"], mount=None if mount == "none" else mount)
+    target = (
+        Target(command=list(command))
+        if command
+        else Target(url=url, headers=dict(settings["headers"]) or None)
+    )
+    options = {
+        "profile": settings["profile"],
+        "timeout": float(settings["timeout"]),
+        "official": official,
+        "suites": settings["suites"] or None,
+        "policy": policy,
+        "sandbox": sandbox,
+        "fuzz_budget": settings["fuzz_budget"],
+        "judge": chosen_judge,
+        "pins": Path(settings["pins"]) if settings["pins"] else None,
+    }
+    return target, options, reports
 
 
 @app.command("checks")

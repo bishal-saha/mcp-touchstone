@@ -10,7 +10,7 @@ from __future__ import annotations
 import shlex
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from mcp_touchstone import __version__
@@ -23,6 +23,7 @@ from mcp_touchstone.checks import (
     run_checks,
     select_checks,
 )
+from mcp_touchstone.config import Ignore
 from mcp_touchstone.inventory import Inventory, collect_inventory
 from mcp_touchstone.judge import Judge
 from mcp_touchstone.official import OFFICIAL_PACKAGE, OFFICIAL_TIMEOUT, run_official
@@ -72,14 +73,21 @@ class Report:
     official_ran: bool = False
     tool_calls: dict[str, int] = field(default_factory=dict)  # tool name -> inputs sent
     sandbox: str | None = None  # how the server was isolated, when it was
+    unused_ignores: list[str] = field(
+        default_factory=list
+    )  # [[ignore]] entries that matched nothing
     judge: str | None = None  # what the --judge did (calls, text sent, spend)
     source: str | None = None  # file SARIF results point at (--sarif-location)
 
     def findings(self) -> list[Finding]:
         return [finding for outcome in self.outcomes for finding in outcome.findings]
 
+    def open_findings(self) -> list[Finding]:
+        """The findings that count: not accepted in the config file or the baseline."""
+        return [finding for finding in self.findings() if finding.accepted is None]
+
     def worst_severity(self) -> Severity | None:
-        return max((finding.severity for finding in self.findings()), default=None)
+        return max((finding.severity for finding in self.open_findings()), default=None)
 
     def exit_code(self, fail_on: Severity) -> int:
         """1 if any finding is at least ``fail_on``, or if a check crashed (never a silent pass)."""
@@ -87,6 +95,26 @@ class Report:
             return 1
         worst = self.worst_severity()
         return 1 if worst is not None and worst >= fail_on else 0
+
+
+def apply_ignores(report: Report, ignores: list[Ignore]) -> None:
+    """Mark findings covered by an ``[[ignore]]`` as accepted, with its reason; note the entries
+    that matched nothing (the problem may be fixed: the entry can go)."""
+    used: set[int] = set()
+    for outcome in report.outcomes:
+        marked = []
+        for finding in outcome.findings:
+            for number, ignore in enumerate(ignores):
+                if finding.accepted is None and ignore.covers(finding.check_id, finding.message):
+                    finding = replace(finding, accepted=f"config: {ignore.reason}")
+                    used.add(number)
+            marked.append(finding)
+        outcome.findings = marked
+    report.unused_ignores = [
+        f"{ignore.check}" + (f" ({ignore.match})" if ignore.match else "")
+        for number, ignore in enumerate(ignores)
+        if number not in used
+    ]
 
 
 @dataclass

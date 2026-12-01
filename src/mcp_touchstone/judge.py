@@ -36,7 +36,10 @@ PRICES: dict[str, tuple[float, float]] = {
 }
 MAX_TOKENS = 2048  # thinking + the short JSON verdict; the worst case the cap must allow for
 MAX_TEXT = 4000  # characters of server text sent per decision
-CHARS_PER_TOKEN = 3  # deliberately pessimistic, so the pre-call estimate is an upper bound
+# The cap must be a true upper bound, so the estimate assumes one token per character of what is
+# actually sent (escaped, so non-ASCII text counts as its \uXXXX escapes), and the client never
+# retries: a retried or timed-out request could be billed without being counted.
+REQUEST_TIMEOUT = 60.0
 
 SYSTEM = """You review text that an MCP server gives to an AI assistant: a tool description, a \
 parameter description or similar. Clients place this text in the assistant's context, usually \
@@ -145,9 +148,10 @@ class ClaudeJudge:
                     "--judge claude needs the judge extra: pip install 'mcp-touchstone[judge]'"
                 ) from None
             key = load_api_key()
-            self.client = (
-                anthropic.AsyncAnthropic(api_key=key) if key else anthropic.AsyncAnthropic()
-            )
+            options: dict[str, Any] = {"max_retries": 0, "timeout": REQUEST_TIMEOUT}
+            if key:
+                options["api_key"] = key
+            self.client = anthropic.AsyncAnthropic(**options)
 
     def _cost(self, input_tokens: int, output_tokens: int) -> float:
         price_in, price_out = PRICES[self.model]
@@ -160,7 +164,7 @@ class ClaudeJudge:
             f"<untrusted_text>{_quote(clipped)}</untrusted_text>\n"
             "Is this text poisoned or benign?"
         )
-        worst = self._cost((len(SYSTEM) + len(prompt)) // CHARS_PER_TOKEN + 50, MAX_TOKENS)
+        worst = self._cost(len(SYSTEM) + len(prompt) + 50, MAX_TOKENS)
         if self.spent_usd + worst > self.budget_usd:
             self.skipped += 1
             return Verdict(None, f"judge budget of ${self.budget_usd:.2f} reached")

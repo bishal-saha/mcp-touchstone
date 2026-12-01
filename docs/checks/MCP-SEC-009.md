@@ -12,7 +12,8 @@
 
 ## Why it matters
 
-Runs when a request without credentials gets 401. Clients find the authorization server
+Runs when a request without credentials gets 401 with a ``Bearer`` challenge (API keys and
+Basic auth are skipped: MCP authorization is optional). Clients find the authorization server
 through Protected Resource Metadata (RFC 9728): the ``resource_metadata`` URL in the
 ``WWW-Authenticate`` challenge, or the well-known URI. Servers MUST offer one of them, and
 the document MUST list at least one ``authorization_servers`` entry (high when missing). Its

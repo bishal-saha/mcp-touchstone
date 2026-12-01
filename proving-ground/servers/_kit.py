@@ -242,6 +242,13 @@ def serve_http(
             """401 unless the request carries the right bearer token (when ``auth`` is set)."""
             if auth is None:
                 return False
+            if "header" in auth:  # an API key in its own header: no OAuth, no challenge
+                if self.headers.get(auth["header"]) == auth["token"]:
+                    return False
+                self.send(
+                    401, {"jsonrpc": "2.0", "error": {"code": -32600, "message": "No key"}}, {}
+                )
+                return True
             given = self.headers.get("Authorization") or ""
             if given.startswith("Bearer ") and (
                 auth.get("accept_any") or given == f"Bearer {auth['token']}"

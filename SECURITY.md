@@ -26,6 +26,20 @@ called with how many inputs. Text that a
 server sends (tool names, descriptions, errors) is printed with control characters removed, so a
 malicious server cannot inject terminal escape codes into the report.
 
+The security suite's attack payloads (path traversal, shell injection, server-side request
+forgery: `MCP-SEC-004`) are sent **only** to a stdio server running in the sandbox, and everything
+they touch (a canary file, marker files, a listener on the container's loopback) is inside the
+container. Over HTTP, the security probes are ordinary read-only requests with one header changed,
+plus a GET of the server's own OAuth metadata; credentials given with `--header` are never sent to
+a metadata URL. Secrets found in error messages are never printed: only their kind, first four
+characters and length.
+
+`--judge claude` sends the text of borderline tool descriptions to the Claude API (Anthropic). It
+is off by default, the report says how many characters were sent, and a hard US dollar cap per run
+is checked before every call. The server's text is treated as hostile: it is escaped inside a
+delimiter, the answer has a fixed shape, and the judge can only decide weak signals, never clear a
+strong one.
+
 ## Supported versions
 
 Only the latest release receives fixes.

@@ -46,6 +46,14 @@ def _has_credentials(conn: HttpConnection) -> bool:
     return any(CREDENTIAL_HEADER.search(name) for name in conn.headers)
 
 
+def _bearer(conn: HttpConnection) -> bool:
+    """True if the credentials given are a bearer token (OAuth style), not Basic or a key."""
+    return any(
+        name.lower() == "authorization" and value.strip().lower().startswith("bearer ")
+        for name, value in conn.headers.items()
+    )
+
+
 def _authorization(conn: HttpConnection) -> bool:
     return any(name.lower() == "authorization" for name in conn.headers)
 
@@ -88,10 +96,15 @@ class OriginValidated(Check):
         if answer.status == 403:
             return []
         if 200 <= answer.status < 300 and answer.json_result():
+            # A browser page has no token: on a remote server that requires one, the risk is
+            # smaller than on an open local server.
+            conn = _conn(ctx)
+            guarded = not is_loopback(conn.url) and _has_credentials(conn)
             return [
                 self.finding(
                     f"a request with Origin {FOREIGN_ORIGIN} was carried out (HTTP "
                     f"{answer.status}); any web page could use this server",
+                    severity=Severity.MEDIUM if guarded else Severity.HIGH,
                 )
             ]
         return [
@@ -128,7 +141,10 @@ class PublicServerAuthenticated(Check):
         writable = [
             t.get("name")
             for t in ctx.inventory.tools
-            if (t.get("annotations") or {}).get("readOnlyHint") is not True
+            if not (
+                isinstance(t.get("annotations"), dict)
+                and t["annotations"].get("readOnlyHint") is True
+            )
         ]
         if writable:
             names = ", ".join(map(str, writable[:5]))
@@ -172,8 +188,12 @@ class AuthenticationEnforced(Check):
                     severity=Severity.MEDIUM,
                 )
             )
-        elif missing.status == 401 and not re.match(
-            r"\s*bearer\b", missing.headers.get("www-authenticate", ""), re.IGNORECASE
+        elif (
+            missing.status == 401
+            and _bearer(conn)
+            and not re.match(
+                r"\s*bearer\b", missing.headers.get("www-authenticate", ""), re.IGNORECASE
+            )
         ):
             findings.append(
                 self.finding(
@@ -224,7 +244,8 @@ def _same_origin(a: str, b: str) -> bool:
 class ProtectedResourceMetadata(Check):
     """OAuth Protected Resource Metadata can be found and makes sense.
 
-    Runs when a request without credentials gets 401. Clients find the authorization server
+    Runs when a request without credentials gets 401 with a ``Bearer`` challenge (API keys and
+    Basic auth are skipped: MCP authorization is optional). Clients find the authorization server
     through Protected Resource Metadata (RFC 9728): the ``resource_metadata`` URL in the
     ``WWW-Authenticate`` challenge, or the well-known URI. Servers MUST offer one of them, and
     the document MUST list at least one ``authorization_servers`` entry (high when missing). Its
@@ -249,6 +270,12 @@ class ProtectedResourceMetadata(Check):
                 f"a request without credentials got HTTP {challenge.status}, not 401"
             )
         header = challenge.headers.get("www-authenticate", "")
+        if not re.search(r"\bbearer\b", header, re.IGNORECASE) and not RESOURCE_METADATA.search(
+            header
+        ):
+            # An API key or Basic auth: MCP authorization is optional, and its metadata rules only
+            # apply to OAuth bearer tokens.
+            raise NotApplicable("the 401 has no Bearer challenge: not OAuth authorization")
         if match := RESOURCE_METADATA.search(header):
             candidates = [match.group(1)]
         else:

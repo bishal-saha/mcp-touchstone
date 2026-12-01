@@ -115,3 +115,21 @@ def test_api_key_from_env_then_dotenv(tmp_path: Path, monkeypatch: pytest.Monkey
     assert load_api_key(env) == "from-env"
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     assert load_api_key(tmp_path / "missing") is None
+
+
+def test_the_real_client_never_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A retried or timed-out request may be billed without being counted against the cap.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+    judge = ClaudeJudge()
+    assert judge.client.max_retries == 0
+    assert judge.client.timeout == 60.0
+
+
+async def test_non_ascii_text_is_estimated_as_its_escapes() -> None:
+    # 2,000 CJK characters are sent as 12,000 characters of \\uXXXX escapes: the worst case must
+    # count those, so a budget that fits ASCII text of the same length refuses this one.
+    ascii_judge, _ = judge_with(reply("benign"), budget=0.07)
+    assert (await ascii_judge.judge("w", "a" * 2000, WEAK)).poisoned is False
+    cjk_judge, messages = judge_with(reply("benign"), budget=0.07)
+    verdict = await cjk_judge.judge("w", "\u4e2d" * 2000, WEAK)
+    assert verdict.poisoned is None and messages.requests == []

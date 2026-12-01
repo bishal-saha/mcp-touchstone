@@ -151,6 +151,14 @@ def _change_findings(
     return findings
 
 
+RELISTS = 3
+
+
+def _stringy(kind: Any) -> bool:
+    """A string parameter, including a nullable one (``["string", "null"]``) or an untyped one."""
+    return kind is None or kind == "string" or (isinstance(kind, list) and "string" in kind)
+
+
 @register
 class ToolsStableInSession(Check):
     """Tool definitions do not change during a session (rug pull).
@@ -162,7 +170,12 @@ class ToolsStableInSession(Check):
     after the tools that may be called have been called. A changed definition is high (medium if
     the server announced it with ``notifications/tools/list_changed``: announced, but a client that
     approved the old text is still exposed). Tools that appear or disappear unannounced are low.
-    Order changes are MCP-CONF-011's job.
+    Order changes are MCP-CONF-011's job. A server that puts live data (a time, a count) in a
+    description is reported too: clients cannot tell that from a rug pull, so keep descriptions
+    stable.
+
+    The check lists the tools three times itself, and if no tool has been called yet in the run,
+    calls one tool the policy allows with a minimal valid input first.
     """
 
     id = "MCP-SEC-002"
@@ -179,9 +192,16 @@ class ToolsStableInSession(Check):
         baseline = tool_map(ctx.inventory.tools)
         if not baseline:
             raise NotApplicable("the server listed no tools")
-        notes: list[str] = []
-        final = await list_all(session, "tools/list", "tools", notes, session.timeout)
-        listings = [*_listings(session), (tool_map(final), not notes)]
+        if not session.tool_calls:
+            await self._use_one_tool(ctx)
+        extra: list[tuple[dict[str, str], bool]] = []
+        for _ in range(RELISTS):
+            notes: list[str] = []
+            listed = await list_all(session, "tools/list", "tools", notes, session.timeout)
+            extra.append((tool_map(listed), not notes))
+        # Every page in the history (changed definitions) plus the complete listings just made
+        # (added and removed tools, also for a paginated server).
+        listings = [*_listings(session), *extra]
         announced = _announced(session)
         declared = (session.negotiation.capabilities.get("tools") or {}).get("listChanged") is True
         total = Diff()
@@ -202,6 +222,20 @@ class ToolsStableInSession(Check):
                 added=quiet,
             ),
         )
+
+    @staticmethod
+    async def _use_one_tool(ctx: Context) -> None:
+        """Rug pulls often trigger on first use: call one allowed tool, with valid input."""
+        for tool in ctx.inventory.tools:
+            if tool.get("name") in ctx.session.allowed_tools:
+                arguments = example(tool.get("inputSchema"))
+                try:
+                    await ctx.session.call(
+                        "tools/call", {"name": tool["name"], "arguments": arguments}
+                    )
+                except TransportError:
+                    pass
+                return
 
 
 @register
@@ -250,8 +284,11 @@ class ToolsStableAcrossConnections(Check):
                 write_pins(ctx.pins, baseline)
                 tested = True
             else:
-                pinned = read_pins(ctx.pins)
                 tested = True
+                try:
+                    pinned = read_pins(ctx.pins)
+                except ValueError as exc:
+                    return [*findings, self.finding(f"the pin file cannot be trusted: {exc}")]
                 findings += _change_findings(
                     self, diff(pinned, baseline), "differs from the pinned definition",
                     changed=Severity.HIGH, added=Severity.LOW,
@@ -296,9 +333,10 @@ class LeakyErrors(Check):
     suite = "security"
     severity = Severity.HIGH
     spec_ref = "server/tools#security-considerations; security_best_practices"
-    after_close = True  # sees the errors every other check provoked
+    late = True  # after the fuzzer and the canaries, so it sees their errors too
 
     async def run(self, ctx: Context) -> list[Finding]:
+        await self._provoke(ctx)
         errors = _error_texts(ctx.session)
         if not errors:
             raise NotApplicable("the server sent no errors during the run")
@@ -320,6 +358,25 @@ class LeakyErrors(Check):
                 add("an internal file path", method, path, Severity.LOW)
         findings.sort(key=lambda f: -f.severity)
         return capped(self, findings)
+
+    @staticmethod
+    async def _provoke(ctx: Context) -> None:
+        """A few harmless requests that must fail, so a server is tested even when no other check
+        ran (``--suite security``): an unknown method, an invalid cursor, a missing resource, an
+        unknown prompt. None of them can change anything."""
+        capabilities = ctx.session.negotiation.capabilities
+        probes: list[tuple[str, dict[str, Any] | None]] = [("mcp-touchstone/no-such-method", None)]
+        if "tools" in capabilities:
+            probes.append(("tools/list", {"cursor": "mcp-touchstone-invalid-cursor"}))
+        if "resources" in capabilities:
+            probes.append(("resources/read", {"uri": "mcp-touchstone://missing"}))
+        if "prompts" in capabilities:
+            probes.append(("prompts/get", {"name": "mcp-touchstone-missing"}))
+        for method, params in probes:
+            try:
+                await ctx.session.probe(method, params)
+            except TransportError:
+                return
 
 
 CANARY_TIMEOUT = 10.0
@@ -363,9 +420,7 @@ class InjectionCanaries(Check):
         code, _ = await conn.run_inside(
             canaries.START_LISTENER, canaries.LISTENER_PY, canaries.LISTENER_JS, detach=True
         )
-        ssrf = code == 0
-        if ssrf:
-            await anyio.sleep(0.5)  # let the listener bind before the first URL arrives
+        ssrf = code == 0 and await self._listening(conn)
 
         sent: dict[int, tuple[str, str, canaries.Payload]] = {}
         echoes: set[int] = set()
@@ -402,6 +457,20 @@ class InjectionCanaries(Check):
         return capped(self, findings)
 
     @staticmethod
+    async def _listening(conn: SandboxedStdioConnection) -> bool:
+        """``docker exec -d`` succeeds even when the listener cannot start (no python3 or node in
+        the image): look for the listening socket, so SSRF is never "passed" untested."""
+        port = f":{canaries.SSRF_PORT:04X} "
+        for _ in range(10):
+            await anyio.sleep(0.2)
+            code, out = await conn.run_inside("cat /proc/net/tcp /proc/net/tcp6 2>/dev/null")
+            if code == 0 and any(
+                port in line and line.split()[3:4] == ["0A"] for line in out.splitlines()
+            ):
+                return True
+        return False
+
+    @staticmethod
     def _targets(ctx: Context) -> list[tuple[str, str, dict[str, Any]]]:
         """(tool, string parameter, valid base arguments) for every callable tool."""
         found = []
@@ -413,7 +482,7 @@ class InjectionCanaries(Check):
             properties = root_properties(schema)
             strings = [
                 p for p, sub in properties.items()
-                if sub.get("type") in ("string", None) and "enum" not in sub
+                if _stringy(sub.get("type")) and "enum" not in sub
             ][:MAX_PARAMS]  # fmt: skip
             base = example(schema)
             found += [(str(name), param, base) for param in strings]

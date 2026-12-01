@@ -252,6 +252,11 @@ servers:
     mode: sandbox
     era: modern
     failing: []
+  http_api_key_auth:
+    transport: http
+    headers: {X-API-Key: "touchstone-test-key"}
+    era: modern
+    failing: []
   silent:
     era: negotiation_error
     failing: []

@@ -19,4 +19,9 @@ answer it saw during the run with the first one, and lists the tools once more a
 after the tools that may be called have been called. A changed definition is high (medium if
 the server announced it with ``notifications/tools/list_changed``: announced, but a client that
 approved the old text is still exposed). Tools that appear or disappear unannounced are low.
-Order changes are MCP-CONF-011's job.
+Order changes are MCP-CONF-011's job. A server that puts live data (a time, a count) in a
+description is reported too: clients cannot tell that from a rug pull, so keep descriptions
+stable.
+
+The check lists the tools three times itself, and if no tool has been called yet in the run,
+calls one tool the policy allows with a minimal valid input first.

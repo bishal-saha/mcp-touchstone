@@ -65,10 +65,11 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
     ("password in a URL", re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s@/]+@[^\s/]+")),
 ]
-# ``password=hunter2``: the value must mix letters and digits, so "token: missing" is not a secret.
+# ``password=hunter2pw``: the value must look like a credential (8+ characters, letters and
+# digits, no "/"), so "token: missing", "Secret: projects/p1/..." and "PWD=/app" are not secrets.
 ASSIGNED_SECRET = re.compile(
-    r"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)"
-    r"[\"']?\s*[=:]\s*[\"']?(?P<value>[^\s\"',;]{6,})"
+    r"(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)"
+    r"[\"']?\s*[=:]\s*[\"']?(?P<value>[^\s\"',;/]{8,})(?![^\s\"',;]*/)"
 )
 ENV_VAR = re.compile(r"\b(?:PATH|HOME|USER|PWD|SHELL|HOSTNAME|LANG)=\S")
 # Paths that show the server's own internals: home folders and installed-package folders. A path

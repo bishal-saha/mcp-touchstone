@@ -206,7 +206,7 @@ async def test_sec_005_secret_env_and_path() -> None:
         Reply(id=3, error={"code": -32601, "message": "no handler in /home/app/srv.py"}),
         Reply(id=4, http_status=500, raw="internal: /Users/dev/x/main.py"),
     )
-    result = await run_one("MCP-SEC-005", ctx, after_close=True)
+    result = await run_one("MCP-SEC-005", ctx)
     assert [f.severity for f in result.findings] == [Severity.HIGH, Severity.MEDIUM, Severity.LOW]
     assert "pw12345" not in result.findings[0].evidence
 
@@ -214,12 +214,27 @@ async def test_sec_005_secret_env_and_path() -> None:
 async def test_sec_005_stack_trace_paths_are_rob_002s_job() -> None:
     trace = 'Traceback (most recent call last):\n  File "/home/app/s.py", line 3, in f'
     ctx = with_errors(Reply(id=1, error={"code": -32603, "message": trace}))
-    assert (await run_one("MCP-SEC-005", ctx, after_close=True)).status is Status.PASSED
+    assert (await run_one("MCP-SEC-005", ctx)).status is Status.PASSED
 
 
-async def test_sec_005_skips_without_errors() -> None:
-    ctx = with_errors(Reply(id=1, result={"tools": []}))
-    assert (await run_one("MCP-SEC-005", ctx, after_close=True)).status is Status.SKIPPED
+async def test_sec_005_provokes_its_own_errors() -> None:
+    # With --suite security alone no other check provokes errors, so SEC-005 asks for some.
+    conn = FakeConnection()
+    ctx = make_ctx(conn=conn)
+    ctx.session.negotiation.capabilities = {"tools": {}, "resources": {}, "prompts": {}}
+    await run_one("MCP-SEC-005", ctx)
+    assert conn.methods() == [
+        "mcp-touchstone/no-such-method",
+        "tools/list",
+        "resources/read",
+        "prompts/get",
+    ]
+
+
+async def test_sec_005_skips_when_nothing_fails() -> None:
+    ok_for_all = {m: ok({}) for m in ["mcp-touchstone/no-such-method", "tools/list"]}
+    ctx = make_ctx(conn=FakeConnection(ok_for_all))
+    assert (await run_one("MCP-SEC-005", ctx)).status is Status.SKIPPED
 
 
 # -- HTTP: MCP-SEC-006…009 helpers -------------------------------------------------------------
@@ -276,3 +291,20 @@ async def test_sec_004_never_runs_outside_the_sandbox() -> None:
     result = await run_one("MCP-SEC-004", ctx)
     assert result.status is Status.SKIPPED and "--mode sandbox" in result.reason
     assert ctx.session.conn.calls == {}  # type: ignore[attr-defined]
+
+
+async def test_sec_004_listener_is_verified_not_assumed() -> None:
+    from mcp_touchstone.checks.security import InjectionCanaries
+
+    class Conn:
+        def __init__(self, out: str) -> None:
+            self.out = out
+
+        async def run_inside(self, script: str, *args: str, detach: bool = False) -> Any:
+            return 0, self.out
+
+    header = "  sl  local_address rem_address   st\n"
+    listening = header + "   0: 0100007F:B7A3 00000000:0000 0A 0\n"
+    other = header + "   0: 0100007F:1F90 00000000:0000 0A 0\n"
+    assert await InjectionCanaries._listening(Conn(listening))  # type: ignore[arg-type]
+    assert not await InjectionCanaries._listening(Conn(other))  # type: ignore[arg-type]

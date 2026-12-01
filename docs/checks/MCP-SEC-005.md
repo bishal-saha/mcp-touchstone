@@ -7,7 +7,7 @@
 | Suite | security |
 | Severity | high |
 | Applies to | legacy, modern servers, http, stdio |
-| Runs | after the connection is closed |
+| Runs | while connected |
 | Spec | server/tools#security-considerations; security_best_practices |
 
 ## Why it matters

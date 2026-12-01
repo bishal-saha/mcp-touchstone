@@ -7,9 +7,10 @@ whether the server follows the MCP specification, how it behaves when things go 
 it shows known security problems. It speaks both the current spec (2026-07-28) and the previous one
 (2025-11-25) and works out which one a server uses.
 
-> **Status: phase 4 of 7 (robustness).** Checks for conformance, transport, deprecation, tool
-> schemas, robustness (malformed messages, input fuzzing) and failure behaviour (cancellation,
-> concurrency, large results, subscriptions), for both spec versions. Not on PyPI yet.
+> **Status: phase 5 of 7 (security).** Checks for conformance, transport, deprecation, tool
+> schemas, robustness (malformed messages, input fuzzing), failure behaviour (cancellation,
+> concurrency, large results, subscriptions) and security (tool poisoning, rug pulls, injection
+> canaries, leaky errors, HTTP Origin and authentication), for both spec versions. Not on PyPI yet.
 
 ## Quick start
 
@@ -47,6 +48,28 @@ download; the server must run offline from the mounted folder (`--sandbox-mount`
 current folder, read-only) or from `--sandbox-image`.
 
 Every report lists the exact calls it made and **each tool it called, with how many inputs**.
+
+## Security checks
+
+| Check | What it looks for | Needs |
+|---|---|---|
+| `MCP-SEC-001` | hidden instructions in tool, parameter, prompt and resource text, and server `instructions` (invisible Unicode, `<IMPORTANT>`-style markers, hiding things from the user, sending secret files) | nothing: static |
+| `MCP-SEC-002` | tool definitions that change during a session, including after a tool was used | nothing |
+| `MCP-SEC-003` | tool definitions that differ after a reconnect, or from the pins of an earlier run | `--pins FILE` for the pins |
+| `MCP-SEC-004` | string arguments that reach any file, a shell or the network (canary file, marker files, a loopback listener, all inside the container) | `--mode sandbox` |
+| `MCP-SEC-005` | secrets, environment dumps and internal paths in error messages | nothing |
+| `MCP-SEC-006…009` | HTTP: foreign `Origin` refused with 403, a public server asks for credentials, missing and made-up tokens refused with 401, OAuth protected-resource metadata present and coherent | HTTP; `--header "Authorization: ..."` for 008 |
+
+These are **known-pattern checks**: passing means none of these patterns was found, not that the
+server is safe. Not testable from outside: whether a server validates the *audience* of real tokens
+or passes tokens through to other services.
+
+Weak poisoning signs ("always call this tool first", instructions about another tool) are low
+findings for a person to review. `--judge claude` lets Claude decide them instead
+(`pip install 'mcp-touchstone[judge]'`, `ANTHROPIC_API_KEY` in the environment or a gitignored
+`.env`). It sends that server text to Anthropic, never decides a strong sign, and stops at a hard
+cap (`--judge-budget-usd`, default 0.25, checked before every call). `--judge mock` is an offline
+stand-in for tests and demos.
 
 ## How it proves itself
 

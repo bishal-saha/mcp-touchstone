@@ -62,7 +62,7 @@ def test_strings_in_is_bounded() -> None:
         ("upstream rejected key sk-touchstone0fake0key0for0tests", "API key"),
         ("-----BEGIN RSA PRIVATE KEY-----\nMIIE", "private key"),
         ("cannot connect to postgres://app:hunter2@db.internal:5432/prod", "password in a URL"),
-        ("config: password=hunter2 rejected", "assigned secret"),
+        ("config: password=hunter2pw rejected", "assigned secret"),
         ('{"api_key": "abc123def456"}', "assigned secret"),
     ],
 )
@@ -80,6 +80,9 @@ def test_secrets_are_found_and_redacted(text: str, kind: str) -> None:
         "password must be at least 8 characters",
         "see https://example.com/docs",
         "Invalid params: city is required",
+        "Secret: projects/p123/secrets/db/versions/2",
+        "PWD=/app/v2",
+        "password=short1",
     ],
 )
 def test_ordinary_errors_are_not_secrets(text: str) -> None:

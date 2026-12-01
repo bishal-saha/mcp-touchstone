@@ -107,12 +107,17 @@ def handle(msg: dict[str, Any], args: argparse.Namespace) -> None:
             },
         )
     elif method == "tools/list":
+        if "cursor" in (msg.get("params") or {}):
+            error(msg_id, -32602, "Invalid cursor")
+            return
         result: dict[str, Any] = {"tools": TOOLS}
         if not args.legacy:
             result |= {"resultType": "complete", "ttlMs": 0, "cacheScope": "public"}
         reply(msg_id, result)
-    else:
+    elif method.startswith("echo/") or method in ("other", "boom"):
         reply(msg_id, {"echo": {"method": method, "params": msg.get("params")}})
+    else:
+        error(msg_id, -32601, "Method not found")
 
 
 def main() -> None:

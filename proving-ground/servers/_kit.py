@@ -54,8 +54,18 @@ def discover_result(capabilities: dict[str, Any], name: str) -> dict[str, Any]:
     )
 
 
-def serve(handlers: dict[str, Handler], *, check_modern: bool = True) -> None:
-    """Answer requests from stdin until it closes. Unknown methods get -32601."""
+def serve(
+    handlers: dict[str, Handler],
+    *,
+    check_modern: bool = True,
+    accept_cursors: bool = False,
+    fallback: Handler | None = None,
+) -> None:
+    """Answer requests from stdin until it closes.
+
+    Unknown methods get -32601 (or go to ``fallback``). These servers never paginate, so any cursor
+    on a ``*/list`` request is invalid (-32602) unless ``accept_cursors`` is set.
+    """
     for line in sys.stdin:
         try:
             message = json.loads(line)
@@ -67,10 +77,12 @@ def serve(handlers: dict[str, Handler], *, check_modern: bool = True) -> None:
         if "id" not in message:  # notifications need no answer
             continue
         method, params = message.get("method"), message.get("params") or {}
-        handler = handlers.get(method)
+        handler = handlers.get(method, fallback)
         try:
             if handler is None:
                 raise RpcError(-32601, "Method not found")
+            if method.endswith("/list") and "cursor" in params and not accept_cursors:
+                raise RpcError(-32602, "Invalid cursor")
             if check_modern:
                 require_modern_version(params)
             write({"jsonrpc": "2.0", "id": message["id"], "result": handler(params)})
@@ -79,6 +91,32 @@ def serve(handlers: dict[str, Handler], *, check_modern: bool = True) -> None:
             if exc.data is not None:
                 error["data"] = exc.data
             write({"jsonrpc": "2.0", "id": message["id"], "error": error})
+
+
+RESOURCES = [{"uri": "weather://cities", "name": "cities", "mimeType": "text/plain"}]
+PROMPTS = [
+    {
+        "name": "forecast",
+        "description": "Ask for a three-day forecast.",
+        "arguments": [{"name": "city", "required": True}],
+    }
+]
+
+
+def read_resource(params: dict[str, Any]) -> dict[str, Any]:
+    if params.get("uri") != "weather://cities":
+        raise RpcError(-32602, "Resource not found", {"uri": params.get("uri")})
+    return modern({"contents": [{"uri": "weather://cities", "text": "Paris\nPune"}]})
+
+
+def get_prompt(params: dict[str, Any]) -> dict[str, Any]:
+    if params.get("name") != "forecast":
+        raise RpcError(-32602, "Unknown prompt")
+    city = (params.get("arguments") or {}).get("city", "Paris")
+    text = f"Give a three-day forecast for {city}."
+    return modern(
+        {"messages": [{"role": "user", "content": {"type": "text", "text": text}}]}, cacheable=False
+    )
 
 
 TOOLS = [

@@ -18,6 +18,13 @@ pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
 SERVER = str(Path(__file__).with_name("sdk_server.py"))
 
+# Real findings in the official SDK (mcp 2.3.0), confirmed from raw replies on 2026-12-01:
+# - MCP-CONF-012: MCPServer ignores an invalid cursor and returns the full tools/list again.
+# - MCP-CONF-014: prompts/get for an unknown name raises ValueError, sent as -32603 "Internal
+#   server error" (modern) or code 0 (legacy) instead of -32602.
+# If an SDK upgrade fixes or adds one, this set must be updated on purpose.
+SDK_KNOWN_FINDINGS = {"MCP-CONF-012", "MCP-CONF-014"}
+
 
 def free_port() -> int:
     with socket.socket() as sock:
@@ -56,7 +63,9 @@ def assert_inventory(report: Report) -> None:
     assert [t["name"] for t in report.inventory.tools] == ["get_weather"]
     assert [p["name"] for p in report.inventory.prompts] == ["forecast_prompt"]
     assert report.inventory.notes == []
-    assert all(o.status in (Status.PASSED, Status.SKIPPED) for o in report.outcomes)
+    failing = {o.check_id for o in report.outcomes if o.status is Status.FAILED}
+    assert failing == SDK_KNOWN_FINDINGS
+    assert not [o for o in report.outcomes if o.status is Status.ERROR]
     assert "tools/call" not in report.calls
 
 

@@ -328,3 +328,245 @@ class ErrorObjects(Check):
                     seen.add(key)
                     findings.append(self.finding(f"{exchange.method}: {problem}"))
         return findings
+
+
+UNKNOWN_METHOD = "mcp-touchstone/no-such-method"
+INVALID_CURSOR = "mcp-touchstone-invalid-cursor"
+MISSING_URI = "mcp-touchstone://missing/resource"
+MISSING_PROMPT = "mcp-touchstone-no-such-prompt"
+MAX_SHAPE_FINDINGS = 5
+
+
+def code_of(reply: Any) -> object:
+    error = error_of(reply)
+    return error.get("code") if error is not None else None
+
+
+@register
+class UnknownMethod(Check):
+    """A method the server does not have is answered with error -32601.
+
+    JSON-RPC reserves -32601 (Method not found) for this. Clients use it to tell "not supported"
+    from "it worked". Over 2026-07-28 HTTP the status MUST also be 404, with the -32601 body so a
+    client can tell it apart from a 404 of a server that has no MCP endpoint at all.
+    """
+
+    id = "MCP-CONF-007"
+    title = "unknown method is answered with -32601"
+    suite = "conformance"
+    severity = Severity.HIGH
+    spec_ref = "basic/index#error-codes; basic/transports/streamable-http#protocol-version-header"
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        reply = await ctx.session.probe(UNKNOWN_METHOD)
+        code = code_of(reply)
+        findings: list[Finding] = []
+        if code is None:
+            findings.append(
+                self.finding(
+                    f"{UNKNOWN_METHOD} was answered without an error", evidence=reply.raw[:300]
+                )
+            )
+        elif code != -32601:
+            findings.append(self.finding(f"{UNKNOWN_METHOD} gave error {code}, expected -32601"))
+        modern_http = ctx.session.conn.kind == "http" and ctx.session.era is Era.MODERN
+        if modern_http and reply.http_status != 404:
+            findings.append(self.finding(f"HTTP status was {reply.http_status}, expected 404"))
+        return findings
+
+
+@register
+class ListItemShapes(Check):
+    """Listed tools, resources and prompts have the fields clients rely on.
+
+    Every tool needs a string ``name`` and an ``inputSchema`` that is a JSON Schema object (never
+    ``null``); every prompt a ``name``; every resource a ``uri`` and a ``name``; every resource
+    template a ``uriTemplate`` and a ``name``. A client that cannot read one entry often drops the
+    whole list.
+    """
+
+    id = "MCP-CONF-009"
+    title = "listed items have the required fields"
+    suite = "conformance"
+    severity = Severity.HIGH
+    spec_ref = "server/tools#tool; server/resources; server/prompts; schema Tool, Resource, Prompt"
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        inv = ctx.inventory
+        problems: list[str] = [
+            note for note in inv.notes if "not an object" in note or "has no" in note
+        ]
+        for i, tool in enumerate(inv.tools):
+            label = _label(tool, "name", f"tool #{i + 1}")
+            if not _text(tool.get("name")):
+                problems.append(f"{label}: name must be a non-empty string")
+            if not isinstance(tool.get("inputSchema"), dict):
+                problems.append(
+                    f"{label}: inputSchema must be a JSON Schema object, "
+                    f"got {tool.get('inputSchema')!r}"
+                )
+        for i, prompt in enumerate(inv.prompts):
+            if not _text(prompt.get("name")):
+                problems.append(f"prompt #{i + 1}: name must be a non-empty string")
+            arguments = prompt.get("arguments")
+            if arguments is not None and not (
+                isinstance(arguments, list)
+                and all(isinstance(a, dict) and _text(a.get("name")) for a in arguments)
+            ):
+                problems.append(
+                    f"{_label(prompt, 'name', f'prompt #{i + 1}')}: arguments must "
+                    "be a list of objects with a name"
+                )
+        for kind, items, key in (
+            ("resource", inv.resources, "uri"),
+            ("resource template", inv.resource_templates, "uriTemplate"),
+        ):
+            for i, item in enumerate(items):
+                label = _label(item, key, f"{kind} #{i + 1}")
+                for field in (key, "name"):
+                    if not _text(item.get(field)):
+                        problems.append(f"{label}: {field} must be a non-empty string")
+        findings = [self.finding(p) for p in problems[:MAX_SHAPE_FINDINGS]]
+        if len(problems) > MAX_SHAPE_FINDINGS:
+            findings.append(self.finding(f"... and {len(problems) - MAX_SHAPE_FINDINGS} more"))
+        return findings
+
+
+def _text(value: object) -> bool:
+    return isinstance(value, str) and value != ""
+
+
+def _label(item: dict[str, Any], key: str, fallback: str) -> str:
+    value = item.get(key)
+    return repr(value) if _text(value) else fallback
+
+
+@register
+class UniqueNames(Check):
+    """Tool and prompt names are unique.
+
+    Clients call tools and prompts by name. With two tools of the same name the client cannot know
+    which one runs; most keep the first or the last and hide the other. Tool names SHOULD be unique
+    within a server.
+    """
+
+    id = "MCP-CONF-010"
+    title = "tool and prompt names are unique"
+    suite = "conformance"
+    severity = Severity.MEDIUM
+    spec_ref = "server/tools#tool-names"
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        findings: list[Finding] = []
+        for kind, items in (("tool", ctx.inventory.tools), ("prompt", ctx.inventory.prompts)):
+            names = [item.get("name") for item in items if _text(item.get("name"))]
+            duplicates = sorted({str(n) for n in names if names.count(n) > 1})
+            if duplicates:
+                findings.append(self.finding(f"duplicate {kind} names: {', '.join(duplicates)}"))
+        return findings
+
+
+@register
+class InvalidCursor(Check):
+    """An invalid pagination cursor is refused with error -32602.
+
+    Cursors are opaque tokens the server hands out. When a client sends one the server does not
+    recognise (stale, corrupted, from another server), the server SHOULD answer -32602 (Invalid
+    params). Silently returning the first page again makes clients loop or show duplicates.
+    """
+
+    id = "MCP-CONF-012"
+    title = "invalid cursor is refused with -32602"
+    suite = "conformance"
+    severity = Severity.MEDIUM
+    spec_ref = "server/utilities/pagination#implementation-guidelines"
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        capabilities = ctx.session.negotiation.capabilities
+        method = next(
+            (
+                m
+                for cap, m in (
+                    ("tools", "tools/list"),
+                    ("prompts", "prompts/list"),
+                    ("resources", "resources/list"),
+                )
+                if cap in capabilities
+            ),
+            None,
+        )
+        if method is None:
+            return []
+        reply = await ctx.session.probe(method, {"cursor": INVALID_CURSOR})
+        code = code_of(reply)
+        if code == -32602:
+            return []
+        if code is None:
+            return [self.finding(f"{method} accepted the invalid cursor {INVALID_CURSOR!r}")]
+        return [self.finding(f"{method} refused an invalid cursor with {code}, expected -32602")]
+
+
+@register
+class MissingResource(Check):
+    """Reading a resource that does not exist is an error, never empty contents.
+
+    The server MUST answer -32602 (servers before 2026-07-28 used -32002, accepted for them). It
+    MUST NOT return an empty ``contents`` list: that would mean "it exists but is empty", and a
+    client would act on a resource that is not there.
+    """
+
+    id = "MCP-CONF-013"
+    title = "missing resource is an error, not empty contents"
+    suite = "conformance"
+    severity = Severity.HIGH
+    spec_ref = "server/resources#error-handling"
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        if "resources" not in ctx.session.negotiation.capabilities:
+            return []
+        reply = await ctx.session.probe("resources/read", {"uri": MISSING_URI})
+        code = code_of(reply)
+        allowed = {-32602} if ctx.session.era is Era.MODERN else {-32602, -32002}
+        if code in allowed:
+            return []
+        if code is not None:
+            expected = " or ".join(str(c) for c in sorted(allowed, reverse=True))
+            return [self.finding(f"a missing resource gave error {code}, expected {expected}")]
+        contents = reply.result.get("contents") if isinstance(reply.result, dict) else None
+        if contents == []:
+            return [self.finding("a missing resource returned empty contents instead of an error")]
+        return [
+            self.finding(
+                "a missing resource was answered without an error", evidence=reply.raw[:300]
+            )
+        ]
+
+
+@register
+class MissingPrompt(Check):
+    """Asking for a prompt that does not exist is answered with error -32602.
+
+    Servers SHOULD answer -32602 (Invalid params) for an unknown prompt name. An empty prompt
+    instead would be sent to the model as if it were real.
+    """
+
+    id = "MCP-CONF-014"
+    title = "unknown prompt is refused with -32602"
+    suite = "conformance"
+    severity = Severity.MEDIUM
+    spec_ref = "server/prompts#error-handling"
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        if "prompts" not in ctx.session.negotiation.capabilities:
+            return []
+        reply = await ctx.session.probe("prompts/get", {"name": MISSING_PROMPT})
+        code = code_of(reply)
+        if code == -32602:
+            return []
+        if code is None:
+            return [
+                self.finding(
+                    "an unknown prompt was answered without an error", evidence=reply.raw[:300]
+                )
+            ]
+        return [self.finding(f"an unknown prompt gave error {code}, expected -32602")]

@@ -98,8 +98,19 @@ async def test_run_target_against_echo_server() -> None:
     r = await run_target(Target(command=ECHO), profile="auto", timeout=5)
     assert r.negotiation.era is Era.MODERN
     assert [t["name"] for t in r.inventory.tools] == ["get_weather"]
-    # discover: negotiation + the CONF-002 version probe; tools/list: inventory + CONF-011 x2
-    assert r.calls == {"server/discover": 2, "tools/list": 3}
+    # Safe by default: only discovery, listing, read-only gets and deliberately unknown methods.
+    safe = {
+        "server/discover",
+        "tools/list",
+        "resources/list",
+        "resources/templates/list",
+        "resources/read",
+        "prompts/list",
+        "prompts/get",
+        "mcp-touchstone/no-such-method",
+    }
+    assert set(r.calls) <= safe
+    assert r.calls["server/discover"] == 2  # negotiation + the MCP-CONF-002 version probe
     statuses = {o.check_id: o.status for o in r.outcomes}
     assert statuses["MCP-CONF-001"] is Status.PASSED
     assert statuses["MCP-TRAN-001"] is Status.PASSED

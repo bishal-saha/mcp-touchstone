@@ -112,3 +112,14 @@ async def test_with_official_suite(http_url: str) -> None:
     official = [o for o in report.outcomes if o.suite == "official"]
     assert sum(o.status is Status.PASSED for o in official) > 50
     assert not [o for o in official if o.status is Status.ERROR]
+
+
+async def test_pydantic_schemas_raise_no_schema_findings() -> None:
+    probe = str(Path(__file__).with_name("pydantic_server.py"))
+    report = await run_target(Target(command=[sys.executable, probe]), suites=["schema"])
+    failing = [
+        (o.check_id, [f.message for f in o.findings])
+        for o in report.outcomes
+        if o.status is Status.FAILED
+    ]
+    assert failing == []

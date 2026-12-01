@@ -14,4 +14,5 @@
 
 ``x-mcp-header`` copies an argument into a header that every proxy, load balancer and log
 along the way can see. The spec says servers SHOULD NOT mark passwords, API keys, tokens or
-personal data this way. Heuristic on the parameter and header names.
+personal data this way. Heuristic on the words of the parameter and header names
+(``api_key``, ``authToken``, ``Session-Id``; not ``max_tokens`` or ``author``).

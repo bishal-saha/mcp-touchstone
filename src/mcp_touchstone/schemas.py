@@ -6,35 +6,66 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Any
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft4Validator, Draft7Validator, Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from jsonschema.validators import extend, validator_for
 
 MAX_DEPTH = 64  # deeper than any real tool schema; stops runaway recursion
 # A distinct class, returned by validator_for only when "$schema" names a dialect it does not know.
 _UNKNOWN_DIALECT = extend(Draft202012Validator)  # type: ignore[no-untyped-call]
-COMPOSITION = ("oneOf", "anyOf", "allOf", "not", "if", "then", "else")
 
 
-def dialect_problem(schema: dict[str, Any]) -> str | None:
-    """Why ``schema`` is not valid in its dialect (2020-12 unless ``$schema`` says otherwise).
+def dialect_problem(schema: dict[str, Any], *, legacy_default: bool = False) -> str | None:
+    """Why ``schema`` is not valid in its dialect, or None.
 
-    Returns ``"unknown dialect: <uri>"`` for a ``$schema`` jsonschema does not know.
+    Without ``$schema`` the dialect is 2020-12 (MCP 2025-11-25 and later). Servers on older
+    versions had no stated default, so with ``legacy_default`` a schema valid as 2020-12,
+    draft-07 or draft-04 is accepted. Returns ``"unknown dialect: <uri>"`` for a ``$schema``
+    that jsonschema does not know.
     """
     if "$schema" in schema:
+        if not isinstance(schema["$schema"], str):
+            return f"$schema must be a string, got {schema['$schema']!r}"
         validator = validator_for(schema, default=_UNKNOWN_DIALECT)
         if validator is _UNKNOWN_DIALECT:
             return f"unknown dialect: {schema['$schema']!r}"
-    else:
-        validator = Draft202012Validator
+        return _check(validator, schema)
+    problem = _check(Draft202012Validator, schema)
+    if problem is not None and legacy_default:
+        if any(_check(older, schema) is None for older in (Draft7Validator, Draft4Validator)):
+            return None
+    return problem
+
+
+def _check(validator: Any, schema: dict[str, Any]) -> str | None:
     try:
         validator.check_schema(schema)
     except SchemaError as exc:
         where = "/".join(str(p) for p in exc.path) or "(root)"
-        return f"{exc.message} at {where}"
+        return f"at {where}: {exc.message}"
     except RecursionError:
         return "schema is nested too deeply to check"
     return None
+
+
+# Keywords whose values are data, not subschemas: never walked.
+DATA_KEYWORDS = frozenset(
+    {
+        "enum",
+        "const",
+        "default",
+        "examples",
+        "required",
+        "type",
+        "$schema",
+        "$id",
+        "$anchor",
+        "$comment",
+        "title",
+        "description",
+        "x-mcp-header",
+    }
+)
 
 
 def walk(
@@ -42,36 +73,34 @@ def walk(
 ) -> Iterator[tuple[str, dict[str, Any], bool]]:
     """Yield ``(path, subschema, statically_reachable)`` for every subschema.
 
-    "Statically reachable" (spec, Streamable HTTP "Custom Headers"): reached from the root through
-    ``properties`` keys only, never through arrays, composition, conditionals or ``$ref``.
+    Every keyword that can hold subschemas is followed (``properties``, ``items``,
+    ``patternProperties``, ``$defs``, composition, conditionals, ``contains``, ...). "Statically
+    reachable" (spec, Streamable HTTP "Custom Headers"): reached from the root through
+    ``properties`` keys only.
     """
     if not isinstance(schema, dict) or depth > MAX_DEPTH:
         return
     yield path, schema, static
-    properties = schema.get("properties")
-    if isinstance(properties, dict):
-        for name, sub in properties.items():
-            yield from walk(sub, f"{path}/properties/{name}", depth + 1, static=static)
-    for key in (
-        "items",
-        "prefixItems",
-        "additionalProperties",
-        "$defs",
-        "definitions",
-        *COMPOSITION,
-    ):
-        value = schema.get(key)
-        children = (
-            value
-            if isinstance(value, list)
-            else (
-                value.values()
-                if key in ("$defs", "definitions") and isinstance(value, dict)
-                else [value]
-            )
-        )
-        for i, sub in enumerate(children):
-            yield from walk(sub, f"{path}/{key}/{i}", depth + 1, static=False)
+    for key, value in schema.items():
+        if key in DATA_KEYWORDS:
+            continue
+        if key == "properties" and isinstance(value, dict):
+            for name, sub in value.items():
+                yield from walk(sub, f"{path}/properties/{name}", depth + 1, static=static)
+        elif isinstance(value, dict):
+            if _looks_like_schema_map(key):
+                for name, sub in value.items():
+                    yield from walk(sub, f"{path}/{key}/{name}", depth + 1, static=False)
+            else:
+                yield from walk(value, f"{path}/{key}", depth + 1, static=False)
+        elif isinstance(value, list):
+            for i, sub in enumerate(value):
+                yield from walk(sub, f"{path}/{key}/{i}", depth + 1, static=False)
+
+
+def _looks_like_schema_map(key: str) -> bool:
+    """Keywords whose value maps names to subschemas (rather than being one subschema)."""
+    return key in ("$defs", "definitions", "patternProperties", "dependentSchemas", "dependencies")
 
 
 def root_properties(schema: Any) -> dict[str, dict[str, Any]]:

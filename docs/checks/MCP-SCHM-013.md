@@ -13,6 +13,9 @@
 ## Why it matters
 
 A name in ``required`` that is not in ``properties`` is a typo or a renamed parameter: with
-``additionalProperties: false`` no call can ever be valid (medium). A parameter whose own
-description says it is required, but which is missing from ``required``, lets the model leave
-it out (low, heuristic: it reads the description).
+``additionalProperties: false`` no call can ever be valid (medium), otherwise it is low. Schemas
+with ``patternProperties`` or an ``additionalProperties`` schema are not judged. A parameter
+whose own
+description says it is required (without "not", "only", "if", "optional", ...), but which is
+missing from ``required``, lets the model leave it out (low, heuristic: it reads the
+description).

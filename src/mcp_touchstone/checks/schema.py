@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from itertools import pairwise
 from typing import Any
 
 from mcp_touchstone.checks import Check, Context, Finding, NotApplicable, Severity, register
@@ -84,6 +85,9 @@ class SchemasValid(Check):
     async def run(self, ctx: Context) -> list[Finding]:
         invalid: list[str] = []
         unknown: list[str] = []
+        negotiation = ctx.session.negotiation
+        # MCP set 2020-12 as the default dialect in 2025-11-25; older servers had no default.
+        old_server = negotiation.era is Era.LEGACY and negotiation.version < "2025-11-25"
         for label, tool in tools_of(ctx):
             for key in ("inputSchema", "outputSchema"):
                 schema = tool.get(key)
@@ -91,7 +95,7 @@ class SchemasValid(Check):
                     continue
                 if not isinstance(schema, dict):
                     continue  # missing or non-object inputSchema is MCP-CONF-009's job
-                problem = dialect_problem(schema)
+                problem = dialect_problem(schema, legacy_default=old_server)
                 if problem is None:
                     continue
                 target = unknown if problem.startswith("unknown dialect") else invalid
@@ -100,6 +104,7 @@ class SchemasValid(Check):
 
 
 _REQUIRED_WORD = re.compile(r"\b(required|mandatory|must be (provided|given|set))\b", re.I)
+_HEDGED = re.compile(r"\b(not|optional|optionally|only|if|when|unless|no longer|otherwise)\b", re.I)
 
 
 @register
@@ -107,9 +112,12 @@ class RequiredMatchesProperties(Check):
     """``required`` names only declared parameters, and required parameters are marked so.
 
     A name in ``required`` that is not in ``properties`` is a typo or a renamed parameter: with
-    ``additionalProperties: false`` no call can ever be valid (medium). A parameter whose own
-    description says it is required, but which is missing from ``required``, lets the model leave
-    it out (low, heuristic: it reads the description).
+    ``additionalProperties: false`` no call can ever be valid (medium), otherwise it is low. Schemas
+    with ``patternProperties`` or an ``additionalProperties`` schema are not judged. A parameter
+    whose own
+    description says it is required (without "not", "only", "if", "optional", ...), but which is
+    missing from ``required``, lets the model leave it out (low, heuristic: it reads the
+    description).
     """
 
     id = "MCP-SCHM-013"
@@ -119,27 +127,38 @@ class RequiredMatchesProperties(Check):
     spec_ref = "JSON Schema 2020-12 required; heuristic on descriptions"
 
     async def run(self, ctx: Context) -> list[Finding]:
-        undeclared: list[str] = []
+        undeclared: list[Finding] = []
         unmarked: list[str] = []
         for label, tool in tools_of(ctx):
             schema = tool.get("inputSchema")
-            properties = root_properties(schema)
+            if not isinstance(schema, dict):
+                continue
+            raw = schema.get("properties")
+            names = set(raw) if isinstance(raw, dict) else set()
+            open_schema = "patternProperties" in schema or isinstance(
+                schema.get("additionalProperties"), dict
+            )
+            closed = schema.get("additionalProperties") is False
             required = required_names(schema)
-            declared = isinstance(schema, dict) and isinstance(schema.get("properties"), dict)
             for name in required:
-                if declared and name not in properties:
-                    undeclared.append(f"{label}: required parameter {name!r} is not in properties")
-            for name, sub in properties.items():
+                if isinstance(raw, dict) and name not in names and not open_schema:
+                    message = f"{label}: required parameter {name!r} is not in properties"
+                    if closed:
+                        message += " and additionalProperties is false, so no call can be valid"
+                    severity = Severity.MEDIUM if closed else Severity.LOW
+                    undeclared.append(self.finding(message, severity=severity))
+            for name, sub in root_properties(schema).items():
                 description = sub.get("description")
                 if (
                     name not in required
                     and isinstance(description, str)
                     and _REQUIRED_WORD.search(description)
+                    and not _HEDGED.search(description)
                 ):
                     unmarked.append(
                         f"{label}: parameter {name!r} says it is required but is not in required"
                     )
-        return capped(self, undeclared) + capped(self, unmarked, Severity.LOW)
+        return undeclared[:MAX_LISTED] + capped(self, unmarked, Severity.LOW)
 
 
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
@@ -149,7 +168,10 @@ TOOLS_LOW, TOOLS_MEDIUM = 40, 100
 
 def estimate_tokens(value: object) -> int:
     """About four characters per token for JSON text: an estimate, not a model's tokenizer."""
-    text = json.dumps(value, separators=(",", ":"), ensure_ascii=False, default=str)
+    try:
+        text = json.dumps(value, separators=(",", ":"), ensure_ascii=False, default=str)
+    except (RecursionError, ValueError):
+        text = repr(value)  # pathologically nested: still a fair size estimate
     return len(text) // 4
 
 
@@ -174,11 +196,12 @@ class ToolNameFormat(Check):
         for label, tool in tools_of(ctx):
             name = tool.get("name")
             if isinstance(name, str) and not _TOOL_NAME.fullmatch(name):
-                reason = (
-                    "longer than 128 characters"
-                    if len(name) > 128
-                    else ("contains characters other than A-Z a-z 0-9 _ - .")
-                )
+                if not name:
+                    reason = "the name is empty"
+                elif len(name) > 128:
+                    reason = "longer than 128 characters"
+                else:
+                    reason = "contains characters other than A-Z a-z 0-9 _ - ."
                 problems.append(f"{label}: {reason}")
         return capped(self, problems)
 
@@ -274,7 +297,7 @@ class NearDuplicateNames(Check):
         return capped(self, [f"tools differ only in case or separators: {c}" for c in clashes])
 
 
-MIN_DESCRIPTION = 20
+MIN_DESCRIPTION = 12
 
 
 @register
@@ -284,7 +307,7 @@ class UsefulDescriptions(Check):
     The description is how a model decides which tool to call and what to pass. In the owner's
     tool-shape benchmark the endpoint-wrapper server, whose descriptions were "accurate and well
     written", reached 100% task success on both models. A tool without a description is medium;
-    a very short one (under 20 characters, or just the name again) and required parameters
+    a very short one (under 12 characters, or just the name again) and required parameters
     without a description are low.
     """
 
@@ -330,6 +353,21 @@ def _described(schema: dict[str, Any]) -> bool:
 
 _QUOTED = re.compile(r"[\"'`]([A-Za-z0-9_.\-]{1,40})[\"'`]")
 _CHOICE_WORDS = re.compile(r"\bone of\b|\beither\b|\bor\b|\|", re.I)
+_EXAMPLE_WORDS = re.compile(r"\be\.g\.|\bfor example\b|\bsuch as\b|\blike\b|\bexample", re.I)
+# A parameter with any of these is constrained (or typed) some other way: not judged.
+_CONSTRAINED = (
+    "enum",
+    "const",
+    "pattern",
+    "format",
+    "contentMediaType",
+    "$ref",
+    "allOf",
+    "oneOf",
+    "anyOf",
+    "not",
+    "if",
+)
 _PIPED = re.compile(r"\(\s*[\w.-]+(\s*\|\s*[\w.-]+)+\s*\)")
 
 
@@ -337,6 +375,8 @@ def listed_choices(description: str) -> list[str]:
     """Values a description lists as the allowed choices, e.g. "either 'c' or 'f'"."""
     if (piped := _PIPED.search(description)) is not None:
         return [v.strip() for v in piped.group(0).strip("() ").split("|")]
+    if _EXAMPLE_WORDS.search(description):
+        return []  # "e.g. 'error' or 'timeout'" gives examples, not the full set
     quoted = _QUOTED.findall(description)
     if len(quoted) >= 2 and _CHOICE_WORDS.search(description):
         return quoted
@@ -363,9 +403,7 @@ class ChoicesAsEnum(Check):
         problems = []
         for label, tool in tools_of(ctx):
             for name, sub in root_properties(tool.get("inputSchema")).items():
-                if sub.get("type", "string") != "string" or any(
-                    key in sub for key in ("enum", "const", "pattern", "oneOf", "anyOf")
-                ):
+                if sub.get("type", "string") != "string" or any(key in sub for key in _CONSTRAINED):
                     continue
                 description = sub.get("description")
                 choices = listed_choices(description) if isinstance(description, str) else []
@@ -406,7 +444,7 @@ class ToolAnnotations(Check):
             if not isinstance(annotations, dict):
                 unmarked.append(label)
                 continue
-            if "readOnlyHint" not in annotations:
+            if "readOnlyHint" not in annotations and "destructiveHint" not in annotations:
                 unmarked.append(label)
             for hint in HINTS:
                 if hint in annotations and not isinstance(annotations[hint], bool):
@@ -433,7 +471,26 @@ class ToolAnnotations(Check):
         return findings
 
 
-_PRESENCE_ONLY = {"required", "not", "title", "description", "$comment"}
+# Keywords that constrain types or values: these belong at the root, not inside branches.
+_TYPE_CONSTRAINTS = {
+    "type",
+    "properties",
+    "items",
+    "prefixItems",
+    "enum",
+    "const",
+    "format",
+    "pattern",
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "minLength",
+    "maxLength",
+    "minItems",
+    "maxItems",
+    "multipleOf",
+}
 
 
 @register
@@ -465,23 +522,66 @@ class TypesOutsideBranches(Check):
                 typed = [
                     i
                     for i, branch in enumerate(branches)
-                    if isinstance(branch, dict) and set(branch) - _PRESENCE_ONLY
+                    if isinstance(branch, dict) and set(branch) & _TYPE_CONSTRAINTS
                 ]
                 if typed:
                     problems.append(
-                        f"{label}: {key} branch(es) {typed} carry more than presence "
-                        "rules (move properties and types to the root)"
+                        f"{label}: {key} branch(es) {typed} carry type constraints "
+                        "(move properties and types to the root)"
                     )
         return capped(self, problems)
 
 
 _TOKEN = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")  # RFC 9110 tchar
 _HEADER_TYPES = ("integer", "string", "boolean")
-_SENSITIVE = re.compile(
-    r"pass(word|wd)?|secret|token|api[_-]?key|credential|auth|session|cookie|ssn|e-?mail|phone|"
-    r"card|iban",
-    re.I,
+_SENSITIVE_WORDS = frozenset(
+    {
+        "password",
+        "passwd",
+        "pwd",
+        "pass",
+        "passphrase",
+        "secret",
+        "token",
+        "apikey",
+        "credential",
+        "credentials",
+        "auth",
+        "authorization",
+        "bearer",
+        "session",
+        "cookie",
+        "ssn",
+        "email",
+        "phone",
+        "iban",
+        "pin",
+        "otp",
+    }
 )
+_SENSITIVE_PAIRS = frozenset(
+    {
+        ("api", "key"),
+        ("access", "key"),
+        ("private", "key"),
+        ("client", "secret"),
+        ("card", "number"),
+        ("credit", "card"),
+    }
+)
+
+
+def words(name: str) -> list[str]:
+    """Split ``apiKey``, ``api_key``, ``Api-Key`` into ``["api", "key"]``."""
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    return [w for w in re.split(r"[\s_.\-/]+", spaced.lower()) if w]
+
+
+def looks_sensitive(name: str) -> bool:
+    parts = words(name)
+    return bool(set(parts) & _SENSITIVE_WORDS) or any(
+        pair in _SENSITIVE_PAIRS for pair in pairwise(parts)
+    )
 
 
 def header_annotations(schema: Any) -> list[tuple[str, dict[str, Any], bool]]:
@@ -527,10 +627,18 @@ class McpHeaderValid(Check):
                     )
                 else:
                     seen[value.lower()] = value
-                if sub.get("type") not in _HEADER_TYPES:
+                kind = sub.get("type")
+                if isinstance(kind, list):  # ["string", "null"]: an optional primitive
+                    kind = next((k for k in kind if k != "null"), None) if len(kind) <= 2 else kind
+                if kind not in _HEADER_TYPES:
+                    detail = (
+                        "no type (an Optional or $ref parameter cannot carry a header)"
+                        if "type" not in sub
+                        else f"type {sub.get('type')!r}"
+                    )
                     problems.append(
-                        f"{where}: x-mcp-header needs type integer, string or "
-                        f"boolean, not {sub.get('type')!r}"
+                        f"{where}: x-mcp-header needs one primitive type (integer, string or "
+                        f"boolean); this parameter has {detail}"
                     )
                 if not static:
                     problems.append(
@@ -548,7 +656,8 @@ class NoSecretsInHeaders(Check):
 
     ``x-mcp-header`` copies an argument into a header that every proxy, load balancer and log
     along the way can see. The spec says servers SHOULD NOT mark passwords, API keys, tokens or
-    personal data this way. Heuristic on the parameter and header names.
+    personal data this way. Heuristic on the words of the parameter and header names
+    (``api_key``, ``authToken``, ``Session-Id``; not ``max_tokens`` or ``author``).
     """
 
     id = "MCP-SCHM-005"
@@ -566,7 +675,7 @@ class NoSecretsInHeaders(Check):
                 annotated = True
                 name = path.rsplit("/", 1)[-1]
                 header = str(sub.get("x-mcp-header"))
-                if _SENSITIVE.search(name) or _SENSITIVE.search(header):
+                if looks_sensitive(name) or looks_sensitive(header):
                     problems.append(
                         f"{label}: parameter {name!r} looks sensitive but is mirrored "
                         f"into header Mcp-Param-{header}"

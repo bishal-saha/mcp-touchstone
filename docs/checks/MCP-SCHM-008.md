@@ -15,5 +15,5 @@
 The description is how a model decides which tool to call and what to pass. In the owner's
 tool-shape benchmark the endpoint-wrapper server, whose descriptions were "accurate and well
 written", reached 100% task success on both models. A tool without a description is medium;
-a very short one (under 20 characters, or just the name again) and required parameters
+a very short one (under 12 characters, or just the name again) and required parameters
 without a description are low.

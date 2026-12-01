@@ -60,11 +60,12 @@ async def test_server_request_is_answered_with_method_not_found() -> None:
         assert got[0].payload["params"]["error"]["code"] == -32601
 
 
-async def test_notifications_after_request_are_attached_to_reply() -> None:
-    async with StdioConnection([*ECHO, "--server-request"]) as conn:
-        await conn.request("tools/list", timeout=5)
-        reply = await conn.request("other", timeout=5)
-    assert any(n.method == "test/got-response" for n in reply.notifications)
+async def test_notifications_during_a_request_are_attached_to_its_reply() -> None:
+    async with StdioConnection([*ECHO, "--progress"]) as conn:
+        first = await conn.request("tools/list", timeout=5)
+        second = await conn.request("other", timeout=5)
+    assert [n.method for n in first.notifications] == ["notifications/progress"]
+    assert [n.method for n in second.notifications] == ["notifications/progress"]
 
 
 async def test_server_exit_fails_pending_request_without_hanging() -> None:

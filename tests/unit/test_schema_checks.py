@@ -78,7 +78,7 @@ def test_walk_marks_static_reachability() -> None:
     }
     static = {path: reachable for path, _, reachable in walk(schema)}
     assert static["/properties/a/properties/b"] is True
-    assert static["/properties/c/items/0"] is False
+    assert static["/properties/c/items"] is False
     assert static["/oneOf/0/properties/d"] is False
 
 
@@ -118,7 +118,7 @@ async def test_schm_013_both_directions() -> None:
     }
     findings = (await outcome("MCP-SCHM-013", [tool(inputSchema=schema)])).findings
     assert [(f.severity, f.message.split(": ")[1]) for f in findings] == [
-        (Severity.MEDIUM, "required parameter 'country' is not in properties"),
+        (Severity.LOW, "required parameter 'country' is not in properties"),
         (Severity.LOW, "parameter 'city' says it is required but is not in required"),
     ]
 
@@ -287,7 +287,7 @@ async def test_schm_004_rules() -> None:
     ).findings
     messages = [f.message for f in findings]
     assert any("repeats 'Region'" in m for m in messages)
-    assert any("not 'number'" in m for m in messages)
+    assert any("type 'number'" in m for m in messages)
     assert any("'' is not a valid header name token" in m for m in messages)
     assert not any("/properties/e/properties/f" in m for m in messages)  # nested properties: fine
 
@@ -318,3 +318,148 @@ async def test_schm_005_sensitive_names() -> None:
         ],
     )
     assert len(result.findings) == 2
+
+
+# -- p3-s07: review fixes --------------------------------------------------------------------------
+
+
+def test_non_string_schema_uri_is_a_problem_not_a_crash() -> None:
+    assert dialect_problem({"type": "object", "$schema": 5}) == "$schema must be a string, got 5"
+
+
+def test_old_servers_may_use_draft_07_without_saying_so() -> None:
+    draft7 = {
+        "type": "object",
+        "properties": {"n": {"type": "number", "exclusiveMinimum": True, "minimum": 0}},
+    }
+    assert dialect_problem(draft7) is not None
+    assert dialect_problem(draft7, legacy_default=True) is None
+
+
+async def test_schm_002_on_a_2025_06_18_server_accepts_draft_07() -> None:
+    draft7 = tool(
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "n": {"type": "number", "exclusiveMinimum": True, "minimum": 0, "description": "n"}
+            },
+        }
+    )
+    n = Negotiation(era=Era.LEGACY, version="2025-06-18", capabilities={"tools": {}})
+    context = Context(
+        session=Session(FakeConnection(), n, timeout=5), inventory=Inventory(tools=[draft7])
+    )
+    from mcp_touchstone.checks.schema import SchemasValid
+
+    [result] = await run_checks(context, [SchemasValid])
+    assert result.status is Status.PASSED
+
+
+def test_walk_follows_every_subschema_keyword() -> None:
+    schema = {
+        "type": "object",
+        "patternProperties": {"^a": {"x-mcp-header": "A"}},
+        "contains": {"x-mcp-header": "B"},
+        "enum": [{"x-mcp-header": "not a schema"}],
+    }
+    found = {path for path, sub, _ in walk(schema) if "x-mcp-header" in sub}
+    assert found == {"/patternProperties/^a", "/contains"}
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Optional. Not required; defaults to 10.",
+        "Required only when mode is 'x'.",
+        "Not mandatory.",
+    ],
+)
+async def test_schm_013_hedged_descriptions_are_not_flagged(description: str) -> None:
+    schema = {
+        "type": "object",
+        "properties": {"n": {"type": "integer", "description": description}},
+    }
+    assert (await outcome("MCP-SCHM-013", [tool(inputSchema=schema)])).status is Status.PASSED
+
+
+async def test_schm_013_boolean_and_pattern_properties() -> None:
+    boolean = {"type": "object", "properties": {"a": True}, "required": ["a"]}
+    pattern = {
+        "type": "object",
+        "properties": {},
+        "patternProperties": {"^x": {}},
+        "required": ["x1"],
+    }
+    for schema in (boolean, pattern):
+        assert (await outcome("MCP-SCHM-013", [tool(inputSchema=schema)])).status is Status.PASSED
+
+
+async def test_schm_013_closed_schema_is_medium() -> None:
+    schema = {
+        "type": "object",
+        "properties": {"a": {"type": "string"}},
+        "required": ["b"],
+        "additionalProperties": False,
+    }
+    [finding] = (await outcome("MCP-SCHM-013", [tool(inputSchema=schema)])).findings
+    assert finding.severity is Severity.MEDIUM
+
+
+@pytest.mark.parametrize(
+    "sub",
+    [
+        {"$ref": "#/$defs/Unit", "description": "Either 'c' or 'f'."},
+        {"allOf": [{"$ref": "#/$defs/Unit"}], "description": "Either 'c' or 'f'."},
+        {"type": "string", "description": "Search text, e.g. 'error' or 'timeout'."},
+    ],
+)
+async def test_schm_012_no_false_positives(sub: dict[str, Any]) -> None:
+    schema = {"type": "object", "properties": {"x": sub}}
+    assert (await outcome("MCP-SCHM-012", [tool(inputSchema=schema)])).status is Status.PASSED
+
+
+@pytest.mark.parametrize(
+    ("name", "sensitive"),
+    [
+        ("api_key", True),
+        ("apiKey", True),
+        ("Auth-Token", True),
+        ("session_id", True),
+        ("className", False),
+        ("author", False),
+        ("max_tokens", False),
+        ("passenger", False),
+        ("scorecard", False),
+        ("microphone", False),
+        ("credit_card", True),
+    ],
+)
+def test_sensitive_names_match_whole_words(name: str, sensitive: bool) -> None:
+    from mcp_touchstone.checks.schema import looks_sensitive
+
+    assert looks_sensitive(name) is sensitive
+
+
+async def test_schm_004_accepts_optional_primitive_type_list() -> None:
+    ok_list = with_headers(a={"type": ["string", "null"], "x-mcp-header": "A"})
+    assert (await outcome("MCP-SCHM-004", [ok_list])).status is Status.PASSED
+    optional = with_headers(
+        a={"anyOf": [{"type": "string"}, {"type": "null"}], "x-mcp-header": "A"}
+    )
+    [finding] = (await outcome("MCP-SCHM-004", [optional])).findings
+    assert "Optional or $ref parameter cannot carry a header" in finding.message
+
+
+async def test_schm_006_destructive_hint_alone_counts_as_marked() -> None:
+    marked = tool(annotations={"destructiveHint": True})
+    assert (await outcome("MCP-SCHM-006", [marked])).status is Status.PASSED
+
+
+async def test_schm_007_ref_branches_are_fine() -> None:
+    schema = {"type": "object", "oneOf": [{"$ref": "#/$defs/A"}, {"$ref": "#/$defs/B"}]}
+    assert (await outcome("MCP-SCHM-007", [tool(inputSchema=schema)])).status is Status.PASSED
+
+
+async def test_schm_003_empty_name() -> None:
+    [finding] = (await outcome("MCP-SCHM-003", [tool("")])).findings
+    assert finding.message.endswith("the name is empty")

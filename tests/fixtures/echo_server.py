@@ -15,6 +15,7 @@ Flags change its behaviour so tests can provoke one problem at a time:
   --child-pidfile F   start a child process that outlives us, write its pid to F
   --no-read           never read stdin (the client's writes eventually block)
   --flood N           write N non-JSON lines to stdout at start
+  --progress          send a notifications/progress just before every reply
 """
 
 from __future__ import annotations
@@ -45,7 +46,12 @@ def send(message: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
+PROGRESS = False
+
+
 def reply(msg_id: Any, result: dict[str, Any]) -> None:
+    if PROGRESS:
+        send({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progress": 1}})
     send({"jsonrpc": "2.0", "id": msg_id, "result": result})
 
 
@@ -137,7 +143,10 @@ def main() -> None:
     parser.add_argument("--child-pidfile")
     parser.add_argument("--no-read", action="store_true")
     parser.add_argument("--flood", type=int, default=0)
+    parser.add_argument("--progress", action="store_true")
     args = parser.parse_args()
+    global PROGRESS
+    PROGRESS = args.progress
 
     if args.child_pidfile:
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])

@@ -21,7 +21,9 @@ from mcp_touchstone.docs import write_docs
 from mcp_touchstone.judge import DEFAULT_BUDGET_USD, DEFAULT_MODEL, make_judge
 from mcp_touchstone.official import OFFICIAL_PACKAGE
 from mcp_touchstone.report import OfficialOptions, RunFailed, Target, run_target
+from mcp_touchstone.report.json_report import render_json
 from mcp_touchstone.report.terminal import render_terminal, safe_text
+from mcp_touchstone.report.writers import WRITERS, parse_report_option, write_reports
 from mcp_touchstone.sandbox import SandboxSpec
 from mcp_touchstone.session import ToolPolicy
 
@@ -47,6 +49,11 @@ class JudgeChoice(StrEnum):
     off = "off"
     mock = "mock"
     claude = "claude"
+
+
+class FormatChoice(StrEnum):
+    terminal = "terminal"
+    json = "json"
 
 
 class SeverityChoice(StrEnum):
@@ -166,6 +173,18 @@ def run(
             "runs (MCP-SEC-003). Delete it to accept new definitions."
         ),
     ] = None,
+    report_file: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--report",
+            help="Also write a report file, FORMAT=PATH (repeatable), e.g. sarif=results.sarif. "
+            "Formats: " + ", ".join(sorted(WRITERS)) + ".",
+        ),
+    ] = None,
+    output_format: Annotated[
+        FormatChoice,
+        typer.Option("--format", help="What to print on stdout: the terminal report, or JSON."),
+    ] = FormatChoice.terminal,
     header: Annotated[
         list[str] | None,
         typer.Option(
@@ -204,6 +223,11 @@ def run(
             "on a server you own."
         )
         raise typer.Exit(2)
+    try:
+        reports = [parse_report_option(value) for value in report_file or []]
+    except ValueError as exc:
+        console.print(str(exc))
+        raise typer.Exit(2) from None
     try:
         headers = parse_headers(header or [])
     except ValueError as exc:
@@ -248,7 +272,15 @@ def run(
             for line in exc.stderr_tail.strip().splitlines()[-10:]:
                 console.print(Text(f"  │ {safe_text(line)}", style="dim"))
         raise typer.Exit(2) from None
-    render_terminal(report, console)
+    if output_format is FormatChoice.json:
+        typer.echo(render_json(report), nl=False)
+    else:
+        render_terminal(report, console)
+    try:
+        write_reports(report, reports)
+    except OSError as exc:
+        console.print(Text(f"Could not write a report: {exc}", style="bold red"))
+        raise typer.Exit(2) from None
     raise typer.Exit(report.exit_code(Severity[fail_on.value.upper()]))
 
 

@@ -111,3 +111,17 @@ def test_header_needs_url() -> None:
     result = runner.invoke(app, ["run", "--header", "X: y", "--", "python", "x.py"])
     assert result.exit_code == 2
     assert "HTTP servers" in result.output
+
+
+# p6-s01: --format json and --report
+def test_format_json_and_report_file(tmp_path: Path) -> None:
+    import json
+
+    out = tmp_path / "r.json"
+    result = runner.invoke(app, ["run", "--format", "json", "--report", f"json={out}", "--", *ECHO])
+    assert json.loads(result.output)["schemaVersion"] == 1
+    assert json.loads(out.read_text())["outcomes"]
+
+
+def test_bad_report_option_exits_2() -> None:
+    assert runner.invoke(app, ["run", "--report", "pdf=x", "--", *ECHO]).exit_code == 2

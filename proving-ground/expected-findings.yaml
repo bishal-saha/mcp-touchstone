@@ -42,7 +42,7 @@ servers:
     failing: [MCP-CONF-002, MCP-CONF-015]
   unknown_method_ok:
     era: modern
-    failing: [MCP-CONF-007]
+    failing: [MCP-CONF-007, MCP-ROB-002]  # one defect: it also "answers" tools/call with success
   bad_tool_shape:
     era: modern
     failing: [MCP-CONF-009]
@@ -151,6 +151,15 @@ servers:
     transport: http
     era: modern
     failing: [MCP-ROB-001]
+  crashes_on_missing_field:
+    era: modern
+    failing: [MCP-ROB-002]
+  stack_trace_errors:
+    era: modern
+    failing: [MCP-ROB-002]
+  accepts_anything:
+    era: modern
+    failing: [MCP-ROB-002]
   silent:
     era: negotiation_error
     failing: []

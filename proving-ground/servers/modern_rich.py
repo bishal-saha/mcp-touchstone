@@ -9,6 +9,7 @@ from _kit import (
     RESOURCES,
     TOOLS,
     RpcError,
+    call_tool,
     discover_result,
     get_prompt,
     read_resource,
@@ -47,6 +48,7 @@ serve(
             {"tools": {}, "resources": {}, "prompts": {}}, "modern-rich"
         ),
         "tools/list": list_tools,
+        "tools/call": call_tool,
         "resources/list": lambda params: private({"resources": RESOURCES}),
         "resources/templates/list": lambda params: private({"resourceTemplates": []}),
         "resources/read": read_resource,

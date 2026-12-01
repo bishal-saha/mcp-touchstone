@@ -77,6 +77,7 @@ class Context:
 
     session: Session
     inventory: Inventory
+    fuzz_budget: int = 200  # most tools/call requests MCP-ROB-002 may send in one run
 
 
 class Check(ABC):

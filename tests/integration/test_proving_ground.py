@@ -77,4 +77,10 @@ async def check(target: Target, expected: dict[str, Any]) -> None:
     if "skipped" in expected:
         skipped = {o.check_id for o in report.outcomes if o.status is Status.SKIPPED}
         assert skipped == set(expected["skipped"])
-    assert "tools/call" not in report.calls  # safe by default
+    # Safe by default: tools/call only for tools the server marks readOnlyHint.
+    read_only = {
+        t.get("name")
+        for t in report.inventory.tools
+        if (t.get("annotations") or {}).get("readOnlyHint") is True
+    }
+    assert set(report.tool_calls) <= read_only

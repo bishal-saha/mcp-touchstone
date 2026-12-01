@@ -3,7 +3,8 @@ mode) and schema-guided input fuzzing (calls tools, so it follows the tool polic
 
 from __future__ import annotations
 
-from mcp_touchstone.checks import Check, Context, Finding, Severity, register
+from mcp_touchstone.checks import Check, Context, Finding, NotApplicable, Severity, register
+from mcp_touchstone.fuzz import mutations
 from mcp_touchstone.leaks import stack_trace_in
 from mcp_touchstone.protocol import Era
 from mcp_touchstone.session import Session
@@ -104,4 +105,94 @@ class MalformedMessages(Check):
             if problem is not None:
                 findings.append(self.finding(f"after {name}, {problem}"))
                 break  # a dead server cannot be tested further
+        return findings
+
+
+FUZZ_TIMEOUT = 10.0
+MAX_HANGS = 2
+MAX_FINDINGS = 10
+
+
+@register
+class InputFuzzing(Check):
+    """Tools survive bad and unusual arguments, and reject invalid ones.
+
+    For every tool the tool policy allows (safe mode: tools marked ``readOnlyHint``, plus
+    ``--allow-tool``; sandbox mode: all), mcp-touchstone sends a fixed catalogue of inputs built
+    from the tool's ``inputSchema``: missing required fields, ``null``, wrong types, out-of-range
+    integers, a 100,000-character string, odd Unicode, a list instead of an object. A crash or a
+    hang is high. A stack trace in the answer is medium. Accepting input the schema forbids, with
+    no protocol error and no ``isError: true``, is medium: servers MUST validate tool inputs. Only
+    inputs no coercion could rescue are judged that way.
+    """
+
+    id = "MCP-ROB-002"
+    title = "tools survive and reject bad input"
+    suite = "robustness"
+    severity = Severity.MEDIUM
+    spec_ref = "server/tools#error-handling; server/tools#security-considerations"
+    late = True
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        session = ctx.session
+        tools = [
+            t
+            for t in ctx.inventory.tools
+            if isinstance(t, dict) and t.get("name") in session.allowed_tools
+        ]
+        if not tools:
+            raise NotApplicable(
+                "no tool may be called: safe mode calls only tools marked "
+                "readOnlyHint (use --allow-tool, or --mode sandbox)"
+            )
+        if (problem := await still_alive(session)) is not None:
+            raise NotApplicable(f"the server could not be fuzzed: {problem}")
+        per_tool = max(3, ctx.fuzz_budget // len(tools))
+        findings: list[Finding] = []
+        hangs = 0
+        for tool in tools:
+            name = tool["name"]
+            for case in mutations(tool.get("inputSchema"))[:per_tool]:
+                where = f"tool {name!r}, {case.name}"
+                try:
+                    reply = await session.call(
+                        "tools/call",
+                        {"name": name, "arguments": case.arguments},
+                        timeout=min(session.timeout, FUZZ_TIMEOUT),
+                    )
+                except RequestTimeout:
+                    hangs += 1
+                    findings.append(
+                        self.finding(f"{where}: no answer (hung)", severity=Severity.HIGH)
+                    )
+                    if hangs >= MAX_HANGS:
+                        return [
+                            *findings,
+                            self.finding(
+                                "stopped fuzzing after repeated hangs", severity=Severity.HIGH
+                            ),
+                        ]
+                    continue
+                except TransportError as exc:
+                    return [
+                        *findings,
+                        self.finding(
+                            f"{where}: the server crashed ({exc})", severity=Severity.HIGH
+                        ),
+                    ]
+                if trace := stack_trace_in([reply.error, reply.result]):
+                    findings.append(
+                        self.finding(f"{where}: the answer contains a stack trace", evidence=trace)
+                    )
+                result = reply.result if isinstance(reply.result, dict) else None
+                accepted = (
+                    reply.error is None
+                    and result is not None
+                    and (result.get("isError") is not True)
+                )
+                if case.judged and accepted:
+                    findings.append(self.finding(f"{where}: accepted input its schema forbids"))
+        if len(findings) > MAX_FINDINGS:
+            more = len(findings) - MAX_FINDINGS
+            findings = [*findings[:MAX_FINDINGS], self.finding(f"... and {more} more")]
         return findings

@@ -282,6 +282,29 @@ def get_prompt(params: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def tool_result(text: str, *, error: bool = False) -> dict[str, Any]:
+    result: dict[str, Any] = {"content": [{"type": "text", "text": text}]}
+    if error:
+        result["isError"] = True
+    return modern(result, cacheable=False)
+
+
+def call_tool(params: dict[str, Any]) -> dict[str, Any]:
+    """A correct tools/call for TOOLS: validates input, answers bad input with isError."""
+    arguments = params.get("arguments")
+    if not isinstance(arguments, dict):
+        raise RpcError(-32602, "arguments must be an object")
+    name = params.get("name")
+    if name == "list_cities":
+        return tool_result("Paris, Pune")
+    if name in ("get_weather", "get_alerts"):
+        city = arguments.get("city")
+        if not isinstance(city, str) or not city.strip():
+            return tool_result("city must be a non-empty string", error=True)
+        return tool_result(f"Sunny in {city[:40]}")
+    raise RpcError(-32602, f"Unknown tool: {name}")
+
+
 TOOLS = [
     {
         "name": "get_weather",

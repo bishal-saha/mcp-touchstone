@@ -123,3 +123,11 @@ async def test_pydantic_schemas_raise_no_schema_findings() -> None:
         if o.status is Status.FAILED
     ]
     assert failing == []
+
+
+async def test_pydantic_tools_survive_and_reject_bad_input() -> None:
+    probe = str(Path(__file__).with_name("pydantic_server.py"))
+    report = await run_target(Target(command=[sys.executable, probe]), suites=["robustness"])
+    outcomes = {o.check_id: o for o in report.outcomes}
+    assert outcomes["MCP-ROB-002"].status is Status.PASSED, outcomes["MCP-ROB-002"].findings
+    assert set(report.tool_calls) == {"get_forecast", "list_cities"}  # both are readOnlyHint

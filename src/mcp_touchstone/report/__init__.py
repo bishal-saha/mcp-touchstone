@@ -101,6 +101,7 @@ async def run_target(
     suites: list[str] | None = None,
     policy: ToolPolicy | None = None,
     sandbox: SandboxSpec | None = None,
+    fuzz_budget: int = 200,
 ) -> Report:
     selected = select_checks(suites)  # raises ValueError before anything starts
     policy = policy or ToolPolicy()
@@ -128,7 +129,7 @@ async def run_target(
             raise RunFailed(str(exc), [], _stderr(conn)) from exc
         inventory = await collect_inventory(session, timeout=timeout)
         session.allowed_tools = policy.allowed(inventory.tools, conn.kind)
-        ctx = Context(session=session, inventory=inventory)
+        ctx = Context(session=session, inventory=inventory, fuzz_budget=fuzz_budget)
         outcomes = await run_checks(ctx, [c for c in selected if not c.late])
         outcomes += await run_checks(ctx, [c for c in selected if c.late])
     # The connection is closed now; some checks look at how the server shut down.

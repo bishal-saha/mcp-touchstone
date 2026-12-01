@@ -107,6 +107,9 @@ def run(
     sandbox_mount: Annotated[
         str, typer.Option(help="Folder mounted read-only at /work in the sandbox, or 'none'.")
     ] = ".",
+    fuzz_budget: Annotated[
+        int, typer.Option(min=0, help="Most tool calls the input fuzzer may make in one run.")
+    ] = 200,
     allow_tool: Annotated[
         list[str] | None,
         typer.Option(
@@ -166,6 +169,7 @@ def run(
                 suites=suite,
                 policy=policy,
                 sandbox=sandbox,
+                fuzz_budget=fuzz_budget,
             )
         )
     except RunFailed as exc:

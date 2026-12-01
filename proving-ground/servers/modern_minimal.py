@@ -7,6 +7,7 @@ from _kit import (
     PROMPTS,
     RESOURCES,
     TOOLS,
+    call_tool,
     discover_result,
     get_prompt,
     modern,
@@ -20,6 +21,7 @@ serve(
             {"tools": {}, "resources": {}, "prompts": {}}, "modern-minimal"
         ),
         "tools/list": lambda params: modern({"tools": TOOLS}),
+        "tools/call": call_tool,
         "resources/list": lambda params: modern({"resources": RESOURCES}),
         "resources/templates/list": lambda params: modern({"resourceTemplates": []}),
         "resources/read": read_resource,

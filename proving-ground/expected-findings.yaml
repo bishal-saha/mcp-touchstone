@@ -109,6 +109,18 @@ servers:
   required_not_declared:
     era: modern
     failing: [MCP-SCHM-013]
+  bad_tool_names:
+    era: modern
+    failing: [MCP-SCHM-003]
+  huge_tool_defs:
+    era: modern
+    failing: [MCP-SCHM-009]
+  too_many_tools:
+    era: modern
+    failing: [MCP-SCHM-010]
+  near_duplicate_names:
+    era: modern
+    failing: [MCP-SCHM-011]
   silent:
     era: negotiation_error
     failing: []

@@ -7,6 +7,7 @@ says where its rule comes from: the MCP spec (MUST = high, SHOULD = medium), the
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -138,3 +139,135 @@ class RequiredMatchesProperties(Check):
                         f"{label}: parameter {name!r} says it is required but is not in required"
                     )
         return capped(self, undeclared) + capped(self, unmarked, Severity.LOW)
+
+
+_TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+TOKENS_LOW, TOKENS_MEDIUM = 8_000, 20_000
+TOOLS_LOW, TOOLS_MEDIUM = 40, 100
+
+
+def estimate_tokens(value: object) -> int:
+    """About four characters per token for JSON text: an estimate, not a model's tokenizer."""
+    text = json.dumps(value, separators=(",", ":"), ensure_ascii=False, default=str)
+    return len(text) // 4
+
+
+@register
+class ToolNameFormat(Check):
+    """Tool names use only letters, digits, ``_``, ``-`` and ``.``, 1 to 128 characters.
+
+    The spec says tool names SHOULD follow this format and SHOULD NOT contain spaces or other
+    special characters. Clients, gateways and model APIs often enforce something similar; a name
+    outside it gets rejected, renamed or rewritten by the client, and the model then calls a name
+    the server does not know.
+    """
+
+    id = "MCP-SCHM-003"
+    title = "tool names use the recommended format"
+    suite = "schema"
+    severity = Severity.MEDIUM
+    spec_ref = "server/tools#tool-names"
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        problems = []
+        for label, tool in tools_of(ctx):
+            name = tool.get("name")
+            if isinstance(name, str) and not _TOOL_NAME.fullmatch(name):
+                reason = (
+                    "longer than 128 characters"
+                    if len(name) > 128
+                    else ("contains characters other than A-Z a-z 0-9 _ - .")
+                )
+                problems.append(f"{label}: {reason}")
+        return capped(self, problems)
+
+
+@register
+class ToolDefinitionSize(Check):
+    """All tool definitions together stay a reasonable size.
+
+    Clients send every tool definition to the model on every turn. In the owner's tool-shape
+    benchmark, re-sending definitions on each turn was one of the two main sources of input
+    tokens. Estimated with four characters per token (a model's tokenizer will differ):
+    above 8,000 tokens is low, above 20,000 medium. The thresholds are a heuristic.
+    """
+
+    id = "MCP-SCHM-009"
+    title = "tool definitions are a reasonable size"
+    suite = "schema"
+    severity = Severity.LOW
+    spec_ref = "benchmark: mcp-tool-shape (tokens per turn); heuristic thresholds"
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        tools = tools_of(ctx)
+        total = estimate_tokens([tool for _, tool in tools])
+        if total <= TOKENS_LOW:
+            return []
+        largest = sorted(((estimate_tokens(tool), label) for label, tool in tools), reverse=True)
+        evidence = ", ".join(f"{label} ~{size:,}" for size, label in largest[:3])
+        severity = Severity.MEDIUM if total > TOKENS_MEDIUM else Severity.LOW
+        return [
+            self.finding(
+                f"tool definitions are about {total:,} tokens, sent to the model on every turn",
+                evidence=f"largest: {evidence}",
+                severity=severity,
+            )
+        ]
+
+
+@register
+class ToolCount(Check):
+    """The server does not offer more tools than a model can choose between well.
+
+    In the owner's tool-shape benchmark, the server with more, narrower tools drew more exploratory
+    calls (4.5 against 1.1 per ticket-triage task for one model). Many clients also cap how many
+    tools they pass to a model. Above 40 tools is low, above 100 medium; the thresholds are a
+    heuristic.
+    """
+
+    id = "MCP-SCHM-010"
+    title = "a manageable number of tools"
+    suite = "schema"
+    severity = Severity.LOW
+    spec_ref = "benchmark: mcp-tool-shape (exploratory calls); heuristic thresholds"
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        count = len(tools_of(ctx))
+        if count <= TOOLS_LOW:
+            return []
+        severity = Severity.MEDIUM if count > TOOLS_MEDIUM else Severity.LOW
+        return [
+            self.finding(
+                f"the server lists {count} tools; consider fewer, task-shaped tools",
+                severity=severity,
+            )
+        ]
+
+
+def _normalised(name: str) -> str:
+    return re.sub(r"[_.\-]", "", name).lower()
+
+
+@register
+class NearDuplicateNames(Check):
+    """No two tools differ only in case or separators (``get_user`` and ``getUser``).
+
+    Such pairs are usually one tool added twice under two naming styles, or two versions of one
+    tool. The model cannot tell them apart and picks one at random. (Exact duplicates are
+    MCP-CONF-010.) Heuristic.
+    """
+
+    id = "MCP-SCHM-011"
+    title = "no near-duplicate tool names"
+    suite = "schema"
+    severity = Severity.LOW
+    spec_ref = "heuristic"
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        groups: dict[str, set[str]] = {}
+        for _, tool in tools_of(ctx):
+            name = tool.get("name")
+            if isinstance(name, str) and name:
+                groups.setdefault(_normalised(name), set()).add(name)
+        clashes = [", ".join(sorted(names)) for names in groups.values() if len(names) > 1]
+        return capped(self, [f"tools differ only in case or separators: {c}" for c in clashes])

@@ -121,3 +121,48 @@ async def test_schm_013_both_directions() -> None:
         (Severity.MEDIUM, "required parameter 'country' is not in properties"),
         (Severity.LOW, "parameter 'city' says it is required but is not in required"),
     ]
+
+
+# -- p3-s02 ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "ok"),
+    [
+        ("getUser", True),
+        ("admin.tools.list", True),
+        ("DATA_EXPORT_v2", True),
+        ("get user", False),
+        ("café", False),
+        ("x" * 129, False),
+        ("x" * 128, True),
+    ],
+)
+async def test_schm_003_name_format(name: str, ok: bool) -> None:
+    result = await outcome("MCP-SCHM-003", [tool(name)])
+    assert (result.status is Status.PASSED) is ok
+
+
+async def test_schm_009_thresholds() -> None:
+    small = await outcome("MCP-SCHM-009", [tool()])
+    assert small.status is Status.PASSED
+    big = await outcome("MCP-SCHM-009", [tool(description="x" * 40_000)])
+    assert big.findings[0].severity is Severity.LOW
+    huge = await outcome("MCP-SCHM-009", [tool(description="x" * 90_000)])
+    assert huge.findings[0].severity is Severity.MEDIUM
+    assert "largest: 'get_weather' ~" in huge.findings[0].evidence
+
+
+@pytest.mark.parametrize(
+    ("count", "severity"), [(40, None), (41, Severity.LOW), (101, Severity.MEDIUM)]
+)
+async def test_schm_010_thresholds(count: int, severity: Severity | None) -> None:
+    result = await outcome("MCP-SCHM-010", [tool(f"t{i}") for i in range(count)])
+    assert (result.findings[0].severity if result.findings else None) is severity
+
+
+async def test_schm_011_near_duplicates_but_not_numbered_tools() -> None:
+    clash = await outcome("MCP-SCHM-011", [tool("get_user"), tool("getUser"), tool("get-user")])
+    assert clash.findings[0].message.endswith("get-user, getUser, get_user")
+    numbered = await outcome("MCP-SCHM-011", [tool("step_1"), tool("step_2")])
+    assert numbered.status is Status.PASSED

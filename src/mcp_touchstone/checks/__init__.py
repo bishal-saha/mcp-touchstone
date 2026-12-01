@@ -1,0 +1,140 @@
+"""Checks: small classes that look at a session and report findings.
+
+Every check declares an id (``MCP-<SUITE>-<NNN>``), the spec section it enforces, the eras and
+transports it applies to, and a default severity. Severity convention: breaking a spec **MUST** is
+``HIGH``, a **SHOULD** is ``MEDIUM``, advice is ``LOW``, information is ``INFO``. ``CRITICAL`` is
+kept for security findings that expose data or let an attacker act.
+
+The runner never crashes on a broken check: an exception becomes an ``ERROR`` outcome.
+"""
+
+from __future__ import annotations
+
+import re
+from abc import ABC, abstractmethod
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from enum import IntEnum, StrEnum
+from typing import ClassVar
+
+from mcp_touchstone.inventory import Inventory
+from mcp_touchstone.protocol import Era
+from mcp_touchstone.session import Session
+
+CHECK_ID = re.compile(r"MCP-[A-Z]{3,4}-\d{3}")
+ALL_ERAS = frozenset(Era)
+ALL_TRANSPORTS = frozenset({"stdio", "http"})
+
+
+class Severity(IntEnum):
+    INFO = 0
+    LOW = 1
+    MEDIUM = 2
+    HIGH = 3
+    CRITICAL = 4
+
+    @property
+    def label(self) -> str:
+        return self.name.lower()
+
+
+class Status(StrEnum):
+    PASSED = "passed"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+    ERROR = "error"
+
+
+@dataclass(frozen=True)
+class Finding:
+    check_id: str
+    severity: Severity
+    message: str
+    evidence: str = ""
+
+
+@dataclass
+class Outcome:
+    check_id: str
+    title: str
+    suite: str
+    status: Status
+    findings: list[Finding] = field(default_factory=list)
+    reason: str = ""
+
+
+@dataclass
+class Context:
+    """Everything a check may look at."""
+
+    session: Session
+    inventory: Inventory
+
+
+class Check(ABC):
+    id: ClassVar[str]
+    title: ClassVar[str]
+    suite: ClassVar[str]
+    severity: ClassVar[Severity]
+    spec_ref: ClassVar[str]
+    eras: ClassVar[frozenset[Era]] = ALL_ERAS
+    transports: ClassVar[frozenset[str]] = ALL_TRANSPORTS
+
+    @abstractmethod
+    async def run(self, ctx: Context) -> list[Finding]:
+        """Return one finding per problem; an empty list means the check passed."""
+
+    def finding(
+        self, message: str, evidence: str = "", severity: Severity | None = None
+    ) -> Finding:
+        return Finding(
+            self.id, severity if severity is not None else self.severity, message, evidence
+        )
+
+
+REGISTRY: dict[str, type[Check]] = {}
+
+
+def register[C: type[Check]](cls: C) -> C:
+    """Class decorator that adds a check to the registry."""
+    if not CHECK_ID.fullmatch(cls.id):
+        raise ValueError(f"check id {cls.id!r} must look like MCP-CONF-001")
+    if cls.id in REGISTRY:
+        raise ValueError(f"duplicate check id {cls.id}")
+    REGISTRY[cls.id] = cls
+    return cls
+
+
+def all_checks() -> list[type[Check]]:
+    # Importing the suite modules runs their @register decorators.
+    from mcp_touchstone.checks import conformance, transport  # noqa: F401
+
+    return [REGISTRY[check_id] for check_id in sorted(REGISTRY)]
+
+
+def _skip_reason(check: type[Check], ctx: Context) -> str | None:
+    era = ctx.session.era
+    if era not in check.eras:
+        return f"does not apply to {era.value} servers"
+    kind = ctx.session.conn.kind
+    if kind not in check.transports:
+        return f"does not apply to the {kind} transport"
+    return None
+
+
+async def run_checks(ctx: Context, checks: Iterable[type[Check]]) -> list[Outcome]:
+    outcomes: list[Outcome] = []
+    for check in checks:
+        outcome = Outcome(check.id, check.title, check.suite, Status.PASSED)
+        reason = _skip_reason(check, ctx)
+        if reason is not None:
+            outcome.status, outcome.reason = Status.SKIPPED, reason
+        else:
+            try:
+                outcome.findings = await check().run(ctx)
+            except Exception as exc:  # a broken check must not stop the run
+                outcome.status, outcome.reason = Status.ERROR, f"{type(exc).__name__}: {exc}"
+            else:
+                outcome.status = Status.FAILED if outcome.findings else Status.PASSED
+        outcomes.append(outcome)
+    return outcomes

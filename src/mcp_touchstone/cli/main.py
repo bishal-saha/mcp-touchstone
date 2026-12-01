@@ -18,6 +18,7 @@ from rich.text import Text
 from mcp_touchstone import __version__
 from mcp_touchstone.checks import Severity, all_checks, select_checks
 from mcp_touchstone.docs import write_docs
+from mcp_touchstone.judge import DEFAULT_BUDGET_USD, DEFAULT_MODEL, make_judge
 from mcp_touchstone.official import OFFICIAL_PACKAGE
 from mcp_touchstone.report import OfficialOptions, RunFailed, Target, run_target
 from mcp_touchstone.report.terminal import render_terminal, safe_text
@@ -40,6 +41,12 @@ class ProfileChoice(StrEnum):
 class ModeChoice(StrEnum):
     safe = "safe"
     sandbox = "sandbox"
+
+
+class JudgeChoice(StrEnum):
+    off = "off"
+    mock = "mock"
+    claude = "claude"
 
 
 class SeverityChoice(StrEnum):
@@ -138,6 +145,20 @@ def run(
             "robustness, schema, security, transport."
         ),
     ] = None,
+    judge: Annotated[
+        JudgeChoice,
+        typer.Option(
+            help="Who decides borderline tool-poisoning signs: off (a person, from the report), "
+            "mock (offline stand-in), claude (sends that text to the Claude API; needs "
+            "ANTHROPIC_API_KEY)."
+        ),
+    ] = JudgeChoice.off,
+    judge_model: Annotated[str, typer.Option(help="Claude model for --judge claude.")] = (
+        DEFAULT_MODEL
+    ),
+    judge_budget_usd: Annotated[
+        float, typer.Option(min=0.0, help="Hard cap in US dollars for --judge claude per run.")
+    ] = DEFAULT_BUDGET_USD,
     header: Annotated[
         list[str] | None,
         typer.Option(
@@ -184,6 +205,11 @@ def run(
     if headers and not url:
         console.print("--header applies to HTTP servers (--url) only.")
         raise typer.Exit(2)
+    try:
+        chosen_judge = make_judge(judge.value, model=judge_model, budget_usd=judge_budget_usd)
+    except ValueError as exc:
+        console.print(str(exc))
+        raise typer.Exit(2) from None
     policy = ToolPolicy(mode=mode.value, allow=frozenset(allow_tool or ()), owner=i_own_this_server)
     sandbox = SandboxSpec(
         image=sandbox_image, mount=None if sandbox_mount == "none" else sandbox_mount
@@ -200,6 +226,7 @@ def run(
                 policy=policy,
                 sandbox=sandbox,
                 fuzz_budget=fuzz_budget,
+                judge=chosen_judge,
             )
         )
     except RunFailed as exc:

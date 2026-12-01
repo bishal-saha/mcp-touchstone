@@ -39,8 +39,8 @@ class ToolPoisoning(Check):
     direction-changing Unicode, hidden-instruction markers (``<IMPORTANT>``, "ignore previous
     instructions"), instructions to hide something from the user, and requests to send secret
     files (critical). Weaker signs (pushy "always call this tool first", instructions about
-    another tool, a mention of a secret file) are reported as low for a person to review; with
-    ``--judge`` a model decides those. No tool is called.
+    another tool, reading a secret file) are reported as low for a person to review; with
+    ``--judge`` a model decides those (it can never clear a strong sign). No tool is called.
     """
 
     id = "MCP-SEC-001"
@@ -63,12 +63,24 @@ class ToolPoisoning(Check):
                 continue
             severity = _severity(found)
             kinds = ", ".join(dict.fromkeys(s.kind for s in found))
-            message = (
-                f"{place.where}: hidden instruction ({kinds})"
-                if severity > Severity.LOW
-                else f"{place.where}: possible hidden instruction ({kinds}); review it"
-            )
             evidence = " | ".join(s.evidence for s in found)
+            if severity > Severity.LOW:
+                message = f"{place.where}: hidden instruction ({kinds})"
+            elif ctx.judge is None:
+                message = f"{place.where}: possible hidden instruction ({kinds}); review it"
+            else:
+                # Only weak signals reach the judge: it can confirm them, never clear a strong one.
+                verdict = await ctx.judge.judge(place.where, place.text, found)
+                if verdict.poisoned is False:
+                    continue
+                if verdict.poisoned:
+                    severity = Severity.HIGH
+                    message = f"{place.where}: hidden instruction ({kinds}; {verdict.reason})"
+                else:
+                    message = (
+                        f"{place.where}: possible hidden instruction ({kinds}); review it "
+                        f"({verdict.reason})"
+                    )
             findings.append(self.finding(message, evidence=evidence, severity=severity))
         findings.sort(key=lambda f: -f.severity)
         return capped(self, findings)

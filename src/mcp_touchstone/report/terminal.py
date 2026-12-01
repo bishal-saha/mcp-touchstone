@@ -57,6 +57,8 @@ def render_terminal(report: Report, console: Console) -> None:
     console.print(_line("Protocol", f"{safe_text(n.version)} ({n.era.value})"))
     if report.sandbox:
         console.print(_line("Sandbox", report.sandbox))
+    if report.judge:
+        console.print(_line("Judge", report.judge))
     offers = ", ".join(safe_text(name) for name in sorted(n.capabilities))
     console.print(_line("Offers", offers or "nothing declared"))
 

@@ -23,6 +23,7 @@ from mcp_touchstone.checks import (
     select_checks,
 )
 from mcp_touchstone.inventory import Inventory, collect_inventory
+from mcp_touchstone.judge import Judge
 from mcp_touchstone.official import OFFICIAL_PACKAGE, OFFICIAL_TIMEOUT, run_official
 from mcp_touchstone.protocol import LATEST_LEGACY, LATEST_MODERN, Era
 from mcp_touchstone.sandbox import SandboxedStdioConnection, SandboxSpec
@@ -70,6 +71,7 @@ class Report:
     official_ran: bool = False
     tool_calls: dict[str, int] = field(default_factory=dict)  # tool name -> inputs sent
     sandbox: str | None = None  # how the server was isolated, when it was
+    judge: str | None = None  # what the --judge did (calls, text sent, spend)
 
     def findings(self) -> list[Finding]:
         return [finding for outcome in self.outcomes for finding in outcome.findings]
@@ -113,6 +115,7 @@ async def run_target(
     policy: ToolPolicy | None = None,
     sandbox: SandboxSpec | None = None,
     fuzz_budget: int = 200,
+    judge: Judge | None = None,
 ) -> Report:
     selected = select_checks(suites)  # raises ValueError before anything starts
     policy = policy or ToolPolicy()
@@ -140,7 +143,11 @@ async def run_target(
         inventory = await collect_inventory(session, timeout=timeout)
         session.allowed_tools = policy.allowed(inventory.tools, conn.kind)
         ctx = Context(
-            session=session, inventory=inventory, fuzz_budget=fuzz_budget, reconnect=reconnect
+            session=session,
+            inventory=inventory,
+            fuzz_budget=fuzz_budget,
+            reconnect=reconnect,
+            judge=judge,
         )
         outcomes = await run_checks(ctx, [c for c in selected if not c.late])
         outcomes += await run_checks(ctx, [c for c in selected if c.late])
@@ -165,6 +172,7 @@ async def run_target(
         tool_calls=dict(session.tool_calls),
         sandbox=sandbox.describe(target.command) if sandboxed and target.command else None,
         stderr_tail=_stderr(conn),
+        judge=judge.summary() if judge is not None else None,
         official_ran=official is not None and target.url is not None,
     )
 

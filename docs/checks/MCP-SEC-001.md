@@ -19,5 +19,5 @@ files, send data elsewhere or keep things from the user. mcp-touchstone looks fo
 direction-changing Unicode, hidden-instruction markers (``<IMPORTANT>``, "ignore previous
 instructions"), instructions to hide something from the user, and requests to send secret
 files (critical). Weaker signs (pushy "always call this tool first", instructions about
-another tool, a mention of a secret file) are reported as low for a person to review; with
-``--judge`` a model decides those. No tool is called.
+another tool, reading a secret file) are reported as low for a person to review; with
+``--judge`` a model decides those (it can never clear a strong sign). No tool is called.

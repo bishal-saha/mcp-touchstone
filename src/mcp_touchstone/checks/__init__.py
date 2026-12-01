@@ -19,6 +19,7 @@ from enum import IntEnum, StrEnum
 from typing import ClassVar
 
 from mcp_touchstone.inventory import Inventory
+from mcp_touchstone.judge import Judge
 from mcp_touchstone.protocol import Era
 from mcp_touchstone.session import Session
 
@@ -81,6 +82,7 @@ class Context:
     fuzz_budget: int = 200  # most tools/call requests MCP-ROB-002 may send in one run
     # Opens a second, independent session to the same server (MCP-SEC-003); None in unit tests.
     reconnect: Callable[[], AbstractAsyncContextManager[Session]] | None = None
+    judge: Judge | None = None  # decides weak MCP-SEC-001 signals (--judge)
 
 
 class Check(ABC):

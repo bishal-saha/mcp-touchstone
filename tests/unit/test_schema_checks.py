@@ -166,3 +166,61 @@ async def test_schm_011_near_duplicates_but_not_numbered_tools() -> None:
     assert clash.findings[0].message.endswith("get-user, getUser, get_user")
     numbered = await outcome("MCP-SCHM-011", [tool("step_1"), tool("step_2")])
     assert numbered.status is Status.PASSED
+
+
+# -- p3-s03 ----------------------------------------------------------------------------------------
+
+
+async def test_schm_008_levels() -> None:
+    findings = (
+        await outcome(
+            "MCP-SCHM-008",
+            [
+                tool("a", description=None),
+                tool("b", description="Gets b."),
+                tool("get_weather", description="get-weather"),
+                tool(
+                    "c",
+                    inputSchema={
+                        "type": "object",
+                        "properties": {"x": {"type": "string"}},
+                        "required": ["x"],
+                    },
+                ),
+            ],
+        )
+    ).findings
+    assert [(f.severity, f.message.split(": ", 1)[0]) for f in findings] == [
+        (Severity.MEDIUM, "'a'"),
+        (Severity.LOW, "'b'"),
+        (Severity.LOW, "'get_weather'"),
+        (Severity.LOW, "'c'"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("description", "choices"),
+    [
+        ("Either 'celsius' or 'fahrenheit'.", ["celsius", "fahrenheit"]),
+        ('One of "asc", "desc".', ["asc", "desc"]),
+        ("Sort order (asc|desc).", ["asc", "desc"]),
+        ("`low`, `medium` or `high`", ["low", "medium", "high"]),
+        ("The city name, e.g. 'Pune'.", []),
+        ("A 'quoted' word and another 'one' without a choice word.", []),
+    ],
+)
+def test_listed_choices(description: str, choices: list[str]) -> None:
+    from mcp_touchstone.checks.schema import listed_choices
+
+    assert listed_choices(description) == choices
+
+
+async def test_schm_012_ignores_parameters_with_enum_or_other_types() -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "unit": {"type": "string", "enum": ["c", "f"], "description": "Either 'c' or 'f'."},
+            "n": {"type": "integer", "description": "Either '1' or '2'."},
+        },
+    }
+    assert (await outcome("MCP-SCHM-012", [tool(inputSchema=schema)])).status is Status.PASSED

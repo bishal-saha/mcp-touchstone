@@ -23,8 +23,11 @@ SERVER = str(Path(__file__).with_name("sdk_server.py"))
 # - MCP-CONF-012: MCPServer ignores an invalid cursor and returns the full tools/list again.
 # - MCP-CONF-014: prompts/get for an unknown name raises ValueError, sent as -32603 "Internal
 #   server error" (modern) or code 0 (legacy) instead of -32602.
+# And about our sample server (sdk_server.py), not the SDK itself:
+# - MCP-SCHM-008: the SDK builds the schema from type hints, so the required "city" parameter has
+#   no description.
 # If an SDK upgrade fixes or adds one, this set must be updated on purpose.
-SDK_KNOWN_FINDINGS = {"MCP-CONF-012", "MCP-CONF-014"}
+SDK_KNOWN_FINDINGS = {"MCP-CONF-012", "MCP-CONF-014", "MCP-SCHM-008"}
 
 
 def free_port() -> int:

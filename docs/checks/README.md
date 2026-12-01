@@ -24,9 +24,11 @@ Spec references are relative to https://modelcontextprotocol.io/specification/20
 | [MCP-SCHM-001](MCP-SCHM-001.md) | inputSchema root is type "object" | high | legacy, modern |
 | [MCP-SCHM-002](MCP-SCHM-002.md) | tool schemas are valid JSON Schema | high | legacy, modern |
 | [MCP-SCHM-003](MCP-SCHM-003.md) | tool names use the recommended format | medium | legacy, modern |
+| [MCP-SCHM-008](MCP-SCHM-008.md) | tools and required parameters are described | medium | legacy, modern |
 | [MCP-SCHM-009](MCP-SCHM-009.md) | tool definitions are a reasonable size | low | legacy, modern |
 | [MCP-SCHM-010](MCP-SCHM-010.md) | a manageable number of tools | low | legacy, modern |
 | [MCP-SCHM-011](MCP-SCHM-011.md) | no near-duplicate tool names | low | legacy, modern |
+| [MCP-SCHM-012](MCP-SCHM-012.md) | listed choices are declared as an enum | low | legacy, modern |
 | [MCP-SCHM-013](MCP-SCHM-013.md) | required parameters are declared consistently | medium | legacy, modern |
 | [MCP-TRAN-001](MCP-TRAN-001.md) | stdout carries only MCP messages | high | legacy, modern |
 | [MCP-TRAN-002](MCP-TRAN-002.md) | Mcp-Method header must match the body | high | modern |

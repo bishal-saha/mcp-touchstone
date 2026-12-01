@@ -121,6 +121,12 @@ servers:
   near_duplicate_names:
     era: modern
     failing: [MCP-SCHM-011]
+  no_descriptions:
+    era: modern
+    failing: [MCP-SCHM-008]
+  choices_in_description:
+    era: modern
+    failing: [MCP-SCHM-012]
   silent:
     era: negotiation_error
     failing: []

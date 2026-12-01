@@ -271,3 +271,106 @@ class NearDuplicateNames(Check):
                 groups.setdefault(_normalised(name), set()).add(name)
         clashes = [", ".join(sorted(names)) for names in groups.values() if len(names) > 1]
         return capped(self, [f"tools differ only in case or separators: {c}" for c in clashes])
+
+
+MIN_DESCRIPTION = 20
+
+
+@register
+class UsefulDescriptions(Check):
+    """Tools and their required parameters have descriptions a model can act on.
+
+    The description is how a model decides which tool to call and what to pass. In the owner's
+    tool-shape benchmark the endpoint-wrapper server, whose descriptions were "accurate and well
+    written", reached 100% task success on both models. A tool without a description is medium;
+    a very short one (under 20 characters, or just the name again) and required parameters
+    without a description are low.
+    """
+
+    id = "MCP-SCHM-008"
+    title = "tools and required parameters are described"
+    suite = "schema"
+    severity = Severity.MEDIUM
+    spec_ref = "benchmark: mcp-tool-shape (descriptions); schema Tool.description"
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        missing: list[str] = []
+        thin: list[str] = []
+        for label, tool in tools_of(ctx):
+            description = tool.get("description")
+            name = tool.get("name") if isinstance(tool.get("name"), str) else ""
+            if not isinstance(description, str) or not description.strip():
+                missing.append(f"{label}: no description")
+            elif len(description.strip()) < MIN_DESCRIPTION or _normalised(
+                description.strip()
+            ) == _normalised(str(name)):
+                thin.append(
+                    f"{label}: description {description.strip()!r} is too short to "
+                    "tell a model when to use it"
+                )
+            schema = tool.get("inputSchema")
+            properties = root_properties(schema)
+            bare = [
+                n
+                for n in required_names(schema)
+                if n in properties and not _described(properties[n])
+            ]
+            if bare:
+                thin.append(
+                    f"{label}: required parameter(s) without a description: {', '.join(bare)}"
+                )
+        return capped(self, missing) + capped(self, thin, Severity.LOW)
+
+
+def _described(schema: dict[str, Any]) -> bool:
+    description = schema.get("description")
+    return isinstance(description, str) and bool(description.strip())
+
+
+_QUOTED = re.compile(r"[\"'`]([A-Za-z0-9_.\-]{1,40})[\"'`]")
+_CHOICE_WORDS = re.compile(r"\bone of\b|\beither\b|\bor\b|\|", re.I)
+_PIPED = re.compile(r"\(\s*[\w.-]+(\s*\|\s*[\w.-]+)+\s*\)")
+
+
+def listed_choices(description: str) -> list[str]:
+    """Values a description lists as the allowed choices, e.g. "either 'c' or 'f'"."""
+    if (piped := _PIPED.search(description)) is not None:
+        return [v.strip() for v in piped.group(0).strip("() ").split("|")]
+    quoted = _QUOTED.findall(description)
+    if len(quoted) >= 2 and _CHOICE_WORDS.search(description):
+        return quoted
+    return []
+
+
+@register
+class ChoicesAsEnum(Check):
+    """A parameter whose description lists its allowed values declares them as an ``enum``.
+
+    "Either 'celsius' or 'fahrenheit'" in a description is a hint the model may ignore; an
+    ``enum`` is a constraint the client can enforce and the model's tool-calling sees directly.
+    Heuristic: only string parameters with no ``enum``, ``const`` or ``pattern`` whose description
+    names two or more quoted choices with a choice word ("one of", "either", "or", "|").
+    """
+
+    id = "MCP-SCHM-012"
+    title = "listed choices are declared as an enum"
+    suite = "schema"
+    severity = Severity.LOW
+    spec_ref = "heuristic; JSON Schema 2020-12 enum"
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        problems = []
+        for label, tool in tools_of(ctx):
+            for name, sub in root_properties(tool.get("inputSchema")).items():
+                if sub.get("type", "string") != "string" or any(
+                    key in sub for key in ("enum", "const", "pattern", "oneOf", "anyOf")
+                ):
+                    continue
+                description = sub.get("description")
+                choices = listed_choices(description) if isinstance(description, str) else []
+                if choices:
+                    problems.append(
+                        f"{label}: parameter {name!r} lists {choices} in its "
+                        "description; declare them as an enum"
+                    )
+        return capped(self, problems)

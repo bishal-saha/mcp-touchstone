@@ -59,9 +59,11 @@ def _testcase(parent: ET.Element, outcome: Outcome) -> None:
             )
         )
     elif outcome.status is Status.FAILED:
-        worst = max(outcome.findings, key=lambda f: f.severity, default=None)
+        worst = max(open_findings, key=lambda f: f.severity, default=None)
         lines = [
-            f"[{f.severity.label}] {f.message}" + (f"\n    {f.evidence}" if f.evidence else "")
+            f"[{f.severity.label}] {f.message}"
+            + (f" (accepted, {f.accepted})" if f.accepted else "")
+            + (f"\n    {f.evidence}" if f.evidence else "")
             for f in outcome.findings
         ]
         failure = ET.SubElement(

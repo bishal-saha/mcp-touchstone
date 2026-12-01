@@ -9,10 +9,16 @@ split() {  # print the words of $1, NUL-separated
   python3 -c 'import shlex, sys; sys.stdout.write("\0".join(shlex.split(sys.argv[1])))' "$1"
 }
 
-if [[ -n "${INPUT_COMMAND:-}" && -n "${INPUT_URL:-}" ]]; then
-  echo "::error::Give either 'command' or 'url', not both."
+fail() {  # a usage problem: no run, exit code 2 for the last step
+  echo "::error::$1"
   echo "exit-code=2" >> "$GITHUB_OUTPUT"
   exit 0
+}
+
+rm -f "${INPUT_SARIF:-mcp-touchstone.sarif}"  # never upload a SARIF left by an earlier step
+
+if [[ -n "${INPUT_COMMAND:-}" && -n "${INPUT_URL:-}" ]]; then
+  fail "Give either 'command' or 'url', not both."
 fi
 
 if [[ "${INPUT_SOURCE:-pypi}" == "path" ]]; then
@@ -27,12 +33,14 @@ fi
 args=(run --report "sarif=${INPUT_SARIF:-mcp-touchstone.sarif}")
 if [[ -n "${INPUT_FAIL_ON:-}" ]]; then args+=(--fail-on "$INPUT_FAIL_ON"); fi
 if [[ -n "${INPUT_ARGS:-}" ]]; then
-  mapfile -d '' -t extra < <(split "$INPUT_ARGS")
+  words="$(split "$INPUT_ARGS" | base64 -w0)" || fail "Cannot split 'args' (unbalanced quotes?)."
+  mapfile -d '' -t extra < <(printf '%s' "$words" | base64 -d)
   args+=("${extra[@]}")
 fi
 if [[ -n "${INPUT_URL:-}" ]]; then args+=(--url "$INPUT_URL"); fi
 if [[ -n "${INPUT_COMMAND:-}" ]]; then
-  mapfile -d '' -t server < <(split "$INPUT_COMMAND")
+  words="$(split "$INPUT_COMMAND" | base64 -w0)" || fail "Cannot split 'command' (unbalanced quotes?)."
+  mapfile -d '' -t server < <(printf '%s' "$words" | base64 -d)
   args+=(-- "${server[@]}")
 fi
 

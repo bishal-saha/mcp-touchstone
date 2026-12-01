@@ -8,6 +8,8 @@ GitHub's rules shape this file (docs: "SARIF support for code scanning", checked
 * GitHub matches alerts between runs by rule, location and ``primaryLocationLineHash``. Left out,
   upload-sarif would hash line 1 for every result and merge different findings into one alert, so
   it is set to the finding's own fingerprint;
+* no ``automationDetails``: upload-sarif sets it from its ``category`` input only when the file has
+  none, and a fixed id would make two servers in one repository overwrite each other's alerts;
 * security rules carry ``security-severity`` (critical ≥ 9.0, high 7.0 to 8.9, medium 4.0 to 6.9,
   low 0.1 to 3.9) and the ``security`` tag; OWASP MCP Top 10 ids (2025, beta) become tags.
 """
@@ -135,7 +137,7 @@ def to_sarif(report: Report) -> dict[str, Any]:
                 {
                     "level": "error",
                     "message": {"text": f"{outcome.check_id} could not run: {outcome.reason}"},
-                    "descriptor": {"id": outcome.check_id},
+                    "associatedRule": {"id": outcome.check_id},
                 }
             )
         if outcome.status is not Status.FAILED:
@@ -155,7 +157,6 @@ def to_sarif(report: Report) -> dict[str, Any]:
                 "rules": rules,
             }
         },
-        "automationDetails": {"id": "mcp-touchstone/"},
         "invocations": [
             {
                 "executionSuccessful": not notifications,

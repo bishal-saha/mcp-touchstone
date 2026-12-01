@@ -7,10 +7,10 @@ whether the server follows the MCP specification, how it behaves when things go 
 it shows known security problems. It speaks both the current spec (2026-07-28) and the previous one
 (2025-11-25) and works out which one a server uses.
 
-> **Status: phase 5 of 7 (security).** Checks for conformance, transport, deprecation, tool
-> schemas, robustness (malformed messages, input fuzzing), failure behaviour (cancellation,
-> concurrency, large results, subscriptions) and security (tool poisoning, rug pulls, injection
-> canaries, leaky errors, HTTP Origin and authentication), for both spec versions. Not on PyPI yet.
+> **Status: phase 6 of 7 (reports and CI).** 53 checks in seven suites (conformance, transport,
+> deprecation, tool schemas, robustness, failure behaviour, security) for both spec versions;
+> JSON, SARIF, JUnit and HTML reports; a config file, baselines and a GitHub Action. Not on PyPI
+> yet.
 
 ## Quick start
 
@@ -71,6 +71,85 @@ findings for a person to review. `--judge claude` lets Claude decide them instea
 cap (`--judge-budget-usd`, default 0.25, checked before every call). `--judge mock` is an offline
 stand-in for tests and demos.
 
+## In CI
+
+### GitHub Action
+
+```yaml
+permissions:
+  contents: read
+  security-events: write   # to show findings in code scanning
+
+steps:
+  - uses: actions/checkout@v7
+  - uses: bishal-saha/mcp-touchstone/action@v0.1.0
+    with:
+      command: python server.py          # or: url: http://127.0.0.1:8000/mcp
+      args: --suite conformance --suite security
+      fail-on: medium
+```
+
+The Action runs the tool, writes SARIF and uploads it to code scanning, then fails the job if an
+open finding is at or above `fail-on`. Findings point at the server's entry file
+(`--sarif-location` to change it) and carry OWASP MCP Top 10 tags (2025 edition, beta).
+
+### Reports
+
+`--report FORMAT=PATH` (repeatable) writes `json` (the full, versioned record), `sarif` (code
+scanning), `junit` (any CI test view) or `html` (one self-contained page, no scripts).
+`--format json` prints JSON instead of the terminal report.
+
+### `mcp-touchstone.toml`
+
+```toml
+[run]
+command = ["python", "server.py"]
+fail_on = "medium"
+suites = ["conformance", "schema", "security"]
+headers = { Authorization = "Bearer ${MCP_TOKEN}" }   # values come from the environment only
+reports = { sarif = "mcp-touchstone.sarif" }
+
+[[ignore]]
+check = "MCP-SEC-004"
+match = "tool 'read_file'"
+reason = "read_file exists to read any file the user names"
+```
+
+With the file in place, `mcp-touchstone run` needs no arguments. Files it names (`pins`,
+`baseline`, `reports`) are relative to the config file; `sarif_location` is relative to the
+repository root. The command line wins over the
+file. Accepted findings stay in every report, marked with their reason (dismissed in code
+scanning), and never fail the run; an `[[ignore]]` that matches nothing is pointed out.
+
+### Adopting on an existing server: the baseline
+
+```bash
+mcp-touchstone run --write-baseline mcp-touchstone-baseline.json -- python server.py   # once
+mcp-touchstone run --baseline mcp-touchstone-baseline.json -- python server.py         # in CI
+```
+
+Known findings pass, new ones fail, and an entry whose problem is fixed is *stale* and fails the run
+until it is removed, so the baseline only shrinks.
+
+### pre-commit (tool-schema checks only)
+
+```yaml
+- repo: https://github.com/bishal-saha/mcp-touchstone
+  rev: v0.1.0
+  hooks:
+    - id: mcp-touchstone-schema
+      args: ["--", "uv", "run", "python", "server.py"]   # your project's environment, not the hook's
+```
+
+### Docker
+
+`docker build -t mcp-touchstone .`, then for an HTTP server on the same machine:
+`docker run --rm --network host mcp-touchstone run --url http://127.0.0.1:8000/mcp` (Docker Engine
+on Linux). With Docker Desktop, `--network host` does not reach the host's `127.0.0.1`: let the
+server listen on all interfaces and use `--url http://host.docker.internal:8000/mcp`. To test a
+stdio server, build an image `FROM` this one with the server added. `--mode sandbox` is meant for
+running on the host, where Docker is.
+
 ## How it proves itself
 
 The [`proving-ground/`](proving-ground/) folder holds deliberately broken MCP servers, and clean
@@ -93,7 +172,7 @@ make test-integration   # proving ground + official SDK reference
 3. Tool-schema quality
 4. Sandbox, robustness fuzzing, failure behaviour (cancellation, concurrency, timeouts)
 5. Security: tool poisoning, description changes, leaky errors, injection canaries, HTTP auth
-6. JSON, SARIF, JUnit and HTML reports; config file; GitHub Action; PyPI release
+6. JSON, SARIF, JUnit and HTML reports; config file; baseline; GitHub Action; release-ready package
 7. Proving-ground results, docs, ecosystem scan
 
 ## Related tools

@@ -14,10 +14,16 @@ from mcp_touchstone.checks import Finding
 
 _NUMBER = re.compile(r"\d+")
 _SPACE = re.compile(r"\s+")
+_QUOTED = re.compile(r"""('[^']*'|"[^"]*")""")
 
 
 def normalise(message: str) -> str:
-    return _SPACE.sub(" ", _NUMBER.sub("#", message)).strip()
+    """Numbers become ``#``, except inside quoted names: ``'fetch_v1'`` and ``'fetch_v2'`` are
+    different tools, so they must stay different findings."""
+    parts = _QUOTED.split(message)
+    for index in range(0, len(parts), 2):  # even parts are outside quotes
+        parts[index] = _NUMBER.sub("#", parts[index])
+    return _SPACE.sub(" ", "".join(parts)).strip()
 
 
 def fingerprint(finding: Finding) -> str:

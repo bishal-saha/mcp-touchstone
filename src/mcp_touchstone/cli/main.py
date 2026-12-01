@@ -127,7 +127,10 @@ def resolve(given: dict[str, Any], config: Config) -> dict[str, Any]:
         settings.pop("url", None)
     for key, value in given.items():
         if key == "headers":
-            settings["headers"] = {**settings["headers"], **value}
+            # header names are case-insensitive: the command line replaces the file's
+            typed = {name.lower() for name in value}
+            kept = {k: v for k, v in settings["headers"].items() if k.lower() not in typed}
+            settings["headers"] = {**kept, **value}
         elif key == "reports":
             settings["reports"] = {**settings["reports"], **value}
         else:
@@ -281,9 +284,12 @@ def run(
 ) -> None:
     """Test one MCP server: `mcp-touchstone run -- npx my-server` or `--url http://.../mcp`,
     or just `mcp-touchstone run` with the target in mcp-touchstone.toml."""
-    console = Console(highlight=False)
+    # With --format json, stdout carries only the JSON: every message goes to stderr.
+    console = Console(highlight=False, stderr=output_format is FormatChoice.json)
     try:
         config = Config()
+        if no_config and config_file is not None:
+            raise UsageError("--config and --no-config contradict each other.")
         path = None if no_config else find_config(config_file)
         if path is not None:
             config = load_config(path)
@@ -318,7 +324,7 @@ def run(
         prepared = _prepare(settings, with_official, i_own_this_server, official_package)
         known = read_baseline(Path(settings["baseline"])) if settings["baseline"] else None
     except (ConfigError, UsageError, ValueError) as exc:
-        console.print(str(exc))
+        console.print(str(exc), markup=False, highlight=False)
         raise typer.Exit(2) from None
     target, run_options, reports = prepared
     try:

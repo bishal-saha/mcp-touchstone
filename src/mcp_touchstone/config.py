@@ -92,9 +92,16 @@ def find_config(explicit: Path | None, cwd: Path | None = None) -> Path | None:
     return candidate if candidate.is_file() else None
 
 
+_HEADER_VALUE = re.compile(r"(?:[A-Za-z][A-Za-z0-9-]* )?\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+
+
 def expand_header(name: str, value: str, environ: dict[str, str] | os._Environ[str]) -> str:
-    """Header values come from the environment: ``"Bearer ${MCP_TOKEN}"``."""
-    if not _ENV.search(value):
+    """Header values come from the environment: ``"${API_KEY}"`` or ``"Bearer ${MCP_TOKEN}"``
+    (one scheme word, then one variable: no literal text that could be a secret)."""
+    if not _HEADER_NAME.fullmatch(name):
+        raise ConfigError(f"headers: {name!r} is not a valid header name")
+    if not _HEADER_VALUE.fullmatch(value.strip()):
         raise ConfigError(
             f"headers.{name}: write the value as ${{ENV_VAR}} (for example "
             f'"Bearer ${{MCP_TOKEN}}"), so no credential is ever committed with the config'
@@ -106,7 +113,10 @@ def expand_header(name: str, value: str, environ: dict[str, str] | os._Environ[s
             raise ConfigError(f"headers.{name}: environment variable {variable} is not set")
         return environ[variable]
 
-    return _ENV.sub(lookup, value)
+    expanded = _ENV.sub(lookup, value.strip())
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in expanded):
+        raise ConfigError(f"headers.{name}: the value contains a control character")
+    return expanded
 
 
 def _check_run(run: dict[str, Any], environ: dict[str, str] | os._Environ[str]) -> dict[str, Any]:
@@ -133,7 +143,28 @@ def _check_run(run: dict[str, Any], environ: dict[str, str] | os._Environ[str]) 
         checked[key] = value
     if "command" in checked and "url" in checked:
         raise ConfigError("[run] give either command or url, not both")
+    for key, low in (("timeout", 0.1), ("fuzz_budget", 0), ("judge_budget_usd", 0)):
+        if key in checked and checked[key] < low:
+            raise ConfigError(f"[run] {key} must be at least {low}")
     return checked
+
+
+PATH_KEYS = ("pins", "baseline")
+
+
+def resolve_paths(config: Config) -> None:
+    """Files named in the config file are relative to the file's folder, not to wherever the
+    command runs: ``pins``, ``baseline`` and every ``reports`` path. (``command`` still runs in
+    the current folder, and ``sarif_location`` is relative to the repository root, the current
+    folder in CI, because that is what code scanning expects.)"""
+    if config.path is None:
+        return
+    base = config.path.parent
+    for key in PATH_KEYS:
+        if key in config.run:
+            config.run[key] = str(base / config.run[key])
+    if "reports" in config.run:
+        config.run["reports"] = {k: str(base / v) for k, v in config.run["reports"].items()}
 
 
 def _check_ignores(entries: Any) -> list[Ignore]:
@@ -174,6 +205,8 @@ def load_config(path: Path, environ: dict[str, str] | os._Environ[str] | None = 
     run = data.get("run", {})
     if not isinstance(run, dict):
         raise ConfigError("[run] must be a table")
-    return Config(
+    config = Config(
         path=path, run=_check_run(run, environ), ignores=_check_ignores(data.get("ignore", []))
     )
+    resolve_paths(config)
+    return config

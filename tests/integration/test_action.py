@@ -9,7 +9,9 @@ import pytest
 
 pytestmark = pytest.mark.integration
 
-ROOT = Path(__file__).resolve().parents[2]
+# The project under test is the current folder: this repo, or the repo tools/verify-step checks
+# (which runs these tests from a temporary copy).
+ROOT = Path.cwd()
 
 
 def run_action(tmp_path: Path, **inputs: str) -> tuple[dict[str, str], Path]:
@@ -77,3 +79,15 @@ def test_the_callers_environment_is_left_alone(tmp_path: Path) -> None:
 def test_command_and_url_together_are_refused(tmp_path: Path) -> None:
     outputs, _ = run_action(tmp_path, command="python x.py", url="http://127.0.0.1:9/mcp")
     assert outputs["exit-code"] == "2"
+
+
+def test_unbalanced_quotes_fail_instead_of_running_without_args(tmp_path: Path) -> None:
+    sarif = tmp_path / "out.sarif"
+    sarif.write_text("left over from an earlier step")
+    outputs, _ = run_action(
+        tmp_path,
+        command="python proving-ground/servers/modern_minimal.py",
+        args='--suite "schema',
+    )
+    assert outputs["exit-code"] == "2"
+    assert not sarif.exists()  # an old SARIF can never be uploaded by mistake

@@ -3,11 +3,13 @@
 #     rev: v0.1.0
 #     hooks:
 #       - id: mcp-touchstone-schema
-#         args: ["--", "python", "server.py"]
+#         # pre-commit runs the hook in its own environment: start the server with your
+#         # project's tools (uv run, a venv path, npx ...), not a bare "python".
+#         args: ["--", "uv", "run", "python", "server.py"]
 - id: mcp-touchstone-schema
   name: mcp-touchstone (tool schema quality)
   description: Check the MCP server's tool definitions (schemas, names, descriptions, annotations).
-  entry: mcp-touchstone run --no-config --suite schema --fail-on medium
+  entry: mcp-touchstone run --suite schema --fail-on medium
   language: python
   pass_filenames: false
   always_run: true

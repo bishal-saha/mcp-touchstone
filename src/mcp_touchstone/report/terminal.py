@@ -55,6 +55,8 @@ def render_terminal(report: Report, console: Console) -> None:
         version = safe_text(n.server_info.get("version", ""))
         console.print(_line("Server", f"{name} {version}".strip()))
     console.print(_line("Protocol", f"{safe_text(n.version)} ({n.era.value})"))
+    if report.sandbox:
+        console.print(_line("Sandbox", report.sandbox))
     offers = ", ".join(safe_text(name) for name in sorted(n.capabilities))
     console.print(_line("Offers", offers or "nothing declared"))
 

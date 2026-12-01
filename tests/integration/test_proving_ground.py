@@ -37,7 +37,7 @@ def http_server(name: str) -> Iterator[str]:
     """Start an HTTP proving-ground server on a free port; yield its MCP URL."""
     port = free_port()
     script = str(ROOT / "servers" / f"{name}.py")
-    process = subprocess.Popen([sys.executable, script, "--port", str(port)])  # noqa: S603
+    process = subprocess.Popen([sys.executable, script, "--port", str(port)])
     try:
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:

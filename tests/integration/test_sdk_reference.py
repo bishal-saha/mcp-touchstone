@@ -40,7 +40,7 @@ def free_port() -> int:
 @pytest.fixture(scope="module")
 def http_url() -> Iterator[str]:
     port = free_port()
-    process = subprocess.Popen(  # noqa: S603 - fixed command, test only
+    process = subprocess.Popen(
         [sys.executable, SERVER, "http", str(port)],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

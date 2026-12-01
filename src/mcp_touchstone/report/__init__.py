@@ -24,6 +24,7 @@ from mcp_touchstone.checks import (
 from mcp_touchstone.inventory import Inventory, collect_inventory
 from mcp_touchstone.official import OFFICIAL_PACKAGE, OFFICIAL_TIMEOUT, run_official
 from mcp_touchstone.protocol import LATEST_LEGACY, LATEST_MODERN, Era
+from mcp_touchstone.sandbox import SandboxedStdioConnection, SandboxSpec
 from mcp_touchstone.session import Negotiation, NegotiationError, Profile, ToolPolicy, negotiate
 from mcp_touchstone.transport import Connection, TransportError
 from mcp_touchstone.transport.http import HttpConnection
@@ -57,6 +58,7 @@ class Report:
     stderr_tail: str = ""
     official_ran: bool = False
     tool_calls: dict[str, int] = field(default_factory=dict)  # tool name -> inputs sent
+    sandbox: str | None = None  # how the server was isolated, when it was
 
     def findings(self) -> list[Finding]:
         return [finding for outcome in self.outcomes for finding in outcome.findings]
@@ -98,10 +100,21 @@ async def run_target(
     official: OfficialOptions | None = None,
     suites: list[str] | None = None,
     policy: ToolPolicy | None = None,
+    sandbox: SandboxSpec | None = None,
 ) -> Report:
     selected = select_checks(suites)  # raises ValueError before anything starts
+    policy = policy or ToolPolicy()
+    sandboxed = policy.mode == "sandbox"
+    if sandboxed and target.command is None:
+        raise ValueError("--mode sandbox runs stdio servers only")
+    sandbox = sandbox or SandboxSpec()
     conn: Connection
-    if target.command is not None:
+    if target.command is not None and sandboxed:
+        try:
+            conn = SandboxedStdioConnection(target.command, sandbox)
+        except ValueError as exc:  # no image for this command
+            raise RunFailed(str(exc)) from exc
+    elif target.command is not None:
         conn = StdioConnection(target.command)
     else:
         conn = HttpConnection(target.url or "")
@@ -114,7 +127,6 @@ async def run_target(
         except TransportError as exc:
             raise RunFailed(str(exc), [], _stderr(conn)) from exc
         inventory = await collect_inventory(session, timeout=timeout)
-        policy = policy or ToolPolicy()
         session.allowed_tools = policy.allowed(inventory.tools, conn.kind)
         ctx = Context(session=session, inventory=inventory)
         outcomes = await run_checks(ctx, [c for c in selected if not c.late])
@@ -138,6 +150,7 @@ async def run_target(
         outcomes=outcomes,
         calls=dict(conn.calls),
         tool_calls=dict(session.tool_calls),
+        sandbox=sandbox.describe(target.command) if sandboxed and target.command else None,
         stderr_tail=_stderr(conn),
         official_ran=official is not None and target.url is not None,
     )

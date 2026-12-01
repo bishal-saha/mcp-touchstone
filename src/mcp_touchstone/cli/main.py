@@ -21,6 +21,7 @@ from mcp_touchstone.docs import write_docs
 from mcp_touchstone.official import OFFICIAL_PACKAGE
 from mcp_touchstone.report import OfficialOptions, RunFailed, Target, run_target
 from mcp_touchstone.report.terminal import render_terminal, safe_text
+from mcp_touchstone.sandbox import SandboxSpec
 from mcp_touchstone.session import ToolPolicy
 
 app = typer.Typer(
@@ -34,6 +35,11 @@ class ProfileChoice(StrEnum):
     auto = "auto"
     modern = "modern"
     legacy = "legacy"
+
+
+class ModeChoice(StrEnum):
+    safe = "safe"
+    sandbox = "sandbox"
 
 
 class SeverityChoice(StrEnum):
@@ -87,6 +93,20 @@ def run(
     official_package: Annotated[
         str, typer.Option(help="npm package (and version) of the official suite.")
     ] = OFFICIAL_PACKAGE,
+    mode: Annotated[
+        ModeChoice,
+        typer.Option(
+            help="safe: call only read-only tools. sandbox: run a stdio server in Docker "
+            "(no network, read-only) and allow every tool."
+        ),
+    ] = ModeChoice.safe,
+    sandbox_image: Annotated[
+        str | None,
+        typer.Option(help="Docker image for --mode sandbox (default: from the command)."),
+    ] = None,
+    sandbox_mount: Annotated[
+        str, typer.Option(help="Folder mounted read-only at /work in the sandbox, or 'none'.")
+    ] = ".",
     allow_tool: Annotated[
         list[str] | None,
         typer.Option(
@@ -125,7 +145,16 @@ def run(
     except ValueError as exc:
         console.print(str(exc))
         raise typer.Exit(2) from None
-    policy = ToolPolicy(allow=frozenset(allow_tool or ()), owner=i_own_this_server)
+    if mode is ModeChoice.sandbox and url:
+        console.print(
+            "--mode sandbox runs stdio servers only; for HTTP use --i-own-this-server "
+            "on a server you own."
+        )
+        raise typer.Exit(2)
+    policy = ToolPolicy(mode=mode.value, allow=frozenset(allow_tool or ()), owner=i_own_this_server)
+    sandbox = SandboxSpec(
+        image=sandbox_image, mount=None if sandbox_mount == "none" else sandbox_mount
+    )
     target = Target(command=list(command)) if command else Target(url=url)
     try:
         report = anyio.run(
@@ -136,6 +165,7 @@ def run(
                 official=official,
                 suites=suite,
                 policy=policy,
+                sandbox=sandbox,
             )
         )
     except RunFailed as exc:

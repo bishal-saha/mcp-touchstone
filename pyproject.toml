@@ -49,7 +49,8 @@ select = ["E", "F", "I", "B", "UP", "S", "ASYNC", "RUF"]
 ignore = ["ASYNC109"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101"]
+# Tests run fixed commands (docker, the fixture servers) and may block briefly in async tests.
+"tests/**" = ["S101", "S603", "S607", "ASYNC221"]
 
 [tool.mypy]
 strict = true

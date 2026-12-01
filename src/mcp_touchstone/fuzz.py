@@ -88,20 +88,17 @@ def mutations(schema: Any) -> list[Case]:
     base = example(schema)
     properties = root_properties(schema)
     names = list(properties)[:MAX_PROPERTIES]
-    raw: list[tuple[str, Any, bool]] = [("minimal valid input", base, False)]
-
-    for name in required_names(schema)[:MAX_PROPERTIES]:
-        raw.append(
-            (f"missing required {name!r}", {k: v for k, v in base.items() if k != name}, True)
-        )
-    for name in names:
-        sub = properties[name]
-        raw.append((f"null for {name!r}", {**base, name: None}, True))
-        wrong = WRONG_SCALAR if _scalar(sub) else WRONG_CONTAINER
-        raw.append((f"wrong type for {name!r}", {**base, name: wrong}, True))
+    required = required_names(schema)
     strings = [
         n for n in names if properties[n].get("type") == "string" and "enum" not in properties[n]
     ]
+    # Most useful first, so a small budget still covers crashes and validation.
+    raw: list[tuple[str, Any, bool]] = [("minimal valid input", base, False)]
+    for name in required[:MAX_PROPERTIES]:
+        raw.append(
+            (f"missing required {name!r}", {k: v for k, v in base.items() if k != name}, True)
+        )
+    raw.append(("arguments that are a list, not an object", [base], True))
     if strings:
         raw.append(
             (
@@ -111,6 +108,12 @@ def mutations(schema: Any) -> list[Case]:
             )
         )
         raw.append((f"odd Unicode for {strings[0]!r}", {**base, strings[0]: ODD_UNICODE}, False))
+    for name in names:
+        wrong = WRONG_SCALAR if _scalar(properties[name]) else WRONG_CONTAINER
+        raw.append((f"wrong type for {name!r}", {**base, name: wrong}, True))
+    for name in names:
+        # Many servers and client SDKs treat null as "not given": judge it only when required.
+        raw.append((f"null for {name!r}", {**base, name: None}, name in required))
     for name in [n for n in names if properties[n].get("type") == "integer"][:1]:
         sub = properties[name]
         if isinstance(sub.get("maximum"), int):
@@ -120,12 +123,14 @@ def mutations(schema: Any) -> list[Case]:
         raw.append((f"2**63 for {name!r}", {**base, name: 2**63}, True))
     if schema.get("additionalProperties") is False:
         raw.append(("an undeclared extra parameter", {**base, "mcp_touchstone_extra": 1}, False))
-    raw.append(("arguments that are a list, not an object", [base], True))
 
+    # If the base input is not valid itself (a $ref or oneOf parameter it could not build), no
+    # mutation can be blamed on the server.
+    trusted = is_valid(schema, base)
     cases = []
     for name, arguments, judge in raw:
         invalid = not is_valid(schema, arguments)
         # Judge acceptance only when the schema really forbids it (an unconstrained parameter may
         # legitimately accept null or a huge integer).
-        cases.append(Case(name, arguments, invalid, judged=judge and invalid))
+        cases.append(Case(name, arguments, invalid, judged=judge and invalid and trusted))
     return cases

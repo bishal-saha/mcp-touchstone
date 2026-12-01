@@ -281,22 +281,29 @@ class HttpConnection:
                     self.url,
                     content=jsonrpc.encode(jsonrpc.request(request_id, method, params)),
                     headers=self._headers(headers),
-                    timeout=timeout,
+                    timeout=timeout + 5,  # our own deadline above ends the wait, not httpx
                 ) as response:
                     status = response.status_code
                     content_type = response.headers.get("content-type", "").split(";")[0].strip()
                     decoder = SseDecoder() if content_type == "text/event-stream" else None
+                    body: list[str] = []
                     size = 0
                     async for chunk in response.aiter_text():
                         size += len(chunk)
                         if size > MAX_BODY_CHARS:
                             break
-                        payloads = decoder.feed(chunk) if decoder else [chunk]
-                        for payload in payloads:
+                        if decoder is None:
+                            body.append(chunk)  # a JSON answer: parse it whole at the end
+                            continue
+                        for payload in decoder.feed(chunk):
                             if payload.strip():
                                 messages.append(jsonrpc.parse_line(payload))
                         if any(until(m) for m in messages):
                             break
+                    if decoder is None and "".join(body).strip():
+                        messages.append(jsonrpc.parse_line("".join(body)))
+            except httpx.TimeoutException:
+                pass  # documented: a timeout ends the wait, it is not an error
             except httpx.HTTPError as exc:
                 raise TransportError(f"{method}: {exc.__class__.__name__}: {exc}") from exc
         self.last_stream_id = request_id

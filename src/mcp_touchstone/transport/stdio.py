@@ -80,6 +80,9 @@ class StdioConnection:
         self.dropped: Counter[str] = Counter()
         self.last_request_id: RequestId | None = None
         self.sent_signal: anyio.Event | None = None  # set once the next request is written
+        # Give an "id": null error to the only waiting request. Off while a check sends broken
+        # messages on purpose: their null-id errors belong to them, not to the next request.
+        self.match_null_id = True
 
         self._ids = jsonrpc.IdAllocator()
         self._pending: dict[RequestId, _Pending] = {}
@@ -335,7 +338,8 @@ class StdioConnection:
             # "id": null = the server could not tell which request failed. With exactly one
             # request waiting it can only be that one; otherwise it stays a stray.
             waiting = [p for p in self._pending.values() if not p.done.is_set()]
-            return waiting[0] if message.kind == "error" and len(waiting) == 1 else None
+            single = message.kind == "error" and len(waiting) == 1 and self.match_null_id
+            return waiting[0] if single else None
         pending = self._pending.get(message.id)
         return None if pending is None or pending.done.is_set() else pending
 

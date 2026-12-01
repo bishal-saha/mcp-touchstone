@@ -11,6 +11,7 @@ image (``--sandbox-image``).
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import uuid
@@ -22,6 +23,8 @@ import anyio
 from mcp_touchstone.transport import TransportError
 from mcp_touchstone.transport.stdio import StdioConnection
 
+LABEL = "mcp-touchstone.pid"  # the pid of the mcp-touchstone run that owns the container
+PULL_TIMEOUT = 600.0
 PYTHON_IMAGE = "python:3.12-slim"
 UV_IMAGE = "ghcr.io/astral-sh/uv:python3.12-bookworm-slim"
 NODE_IMAGE = "node:24-bookworm-slim"
@@ -68,11 +71,15 @@ def docker_command(command: list[str], spec: SandboxSpec, name: str) -> list[str
         "--read-only", "--tmpfs", "/tmp:rw,size=64m",  # noqa: S108 - a path inside the container
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--user", "65534:65534",
-        "--memory", spec.memory, "--cpus", spec.cpus, "--pids-limit", str(spec.pids),
+        "--memory", spec.memory, "--memory-swap", spec.memory,
+        "--cpus", spec.cpus, "--pids-limit", str(spec.pids),
+        "--label", f"{LABEL}={os.getpid()}",
         "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
     ]  # fmt: skip
     if spec.mount:
-        args += ["-v", f"{Path(spec.mount).resolve()}:/work:ro", "-w", "/work"]
+        # --mount (unlike -v) fails if the folder does not exist instead of creating it as root.
+        source = Path(spec.mount).resolve()
+        args += ["--mount", f"type=bind,source={source},target=/work,readonly", "-w", "/work"]
     return [*args, image, *command]
 
 
@@ -87,13 +94,54 @@ class SandboxedStdioConnection(StdioConnection):
     def __init__(self, command: list[str], spec: SandboxSpec, **options: object) -> None:
         self.container = f"mcp-touchstone-{uuid.uuid4().hex[:12]}"
         self.spec = spec
+        self._server_command = list(command)
         options.setdefault("grace_seconds", self.GRACE_SECONDS)
         super().__init__(docker_command(command, spec, self.container), **options)  # type: ignore[arg-type]
 
     async def start(self) -> None:
         if shutil.which(self.spec.docker) is None:
             raise TransportError("--mode sandbox needs Docker, which was not found")
+        await self._remove_orphans()
+        await self._ensure_image()
         await super().start()
+
+    async def _docker(self, *args: str, timeout: float = 30.0) -> tuple[int, str]:
+        with anyio.fail_after(timeout):
+            done = await anyio.run_process(
+                [self.spec.docker, *args], check=False, stderr=subprocess.STDOUT
+            )
+        return done.returncode, done.stdout.decode(errors="replace")
+
+    async def _ensure_image(self) -> None:
+        """Pull the image first, so a slow first download is not mistaken for a dead server."""
+        image = self.spec.image or choose_image(self._server_command)
+        code, _ = await self._docker("image", "inspect", image)
+        if code != 0:
+            try:
+                code, out = await self._docker("pull", image, timeout=PULL_TIMEOUT)
+            except TimeoutError:
+                raise TransportError(
+                    f"pulling {image} took longer than {PULL_TIMEOUT:g} s"
+                ) from None
+            if code != 0:
+                raise TransportError(f"could not pull {image}: {out.strip()[-200:]}")
+
+    async def _remove_orphans(self) -> None:
+        """Remove sandbox containers left by runs that were killed before they could clean up."""
+        code, out = await self._docker(
+            "ps",
+            "-a",
+            "--filter",
+            f"label={LABEL}",
+            "--format",
+            f'{{{{.ID}}}} {{{{.Label "{LABEL}"}}}}',
+        )
+        if code != 0:
+            return
+        for line in out.splitlines():
+            container, _, pid = line.partition(" ")
+            if pid.isdigit() and not _alive(int(pid)):
+                await self._docker("rm", "-f", container)
 
     async def aclose(self) -> None:
         await super().aclose()
@@ -104,3 +152,13 @@ class SandboxedStdioConnection(StdioConnection):
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # exists, owned by someone else
+    return True

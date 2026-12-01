@@ -11,6 +11,7 @@ import anyio
 from mcp_touchstone.checks import Check, Context, Finding, NotApplicable, Severity, register
 from mcp_touchstone.fuzz import example
 from mcp_touchstone.protocol import Era
+from mcp_touchstone.session import UnsafeCallError
 from mcp_touchstone.transport import Reply, RequestTimeout, TransportError
 from mcp_touchstone.transport.http import HttpConnection
 from mcp_touchstone.transport.stdio import StdioConnection
@@ -64,11 +65,16 @@ class CancellationHonoured(Check):
                 await ctx.session.call(
                     "tools/call",
                     {"name": tool["name"], "arguments": arguments},
-                    timeout=CANCEL_WAIT,
+                    timeout=CANCEL_WAIT + CANCEL_GRACE + 1.0,  # the wait counts from the cancel
                 )
                 seen["answered_at"] = time.monotonic()
-            except RequestTimeout:
-                seen["timeout"] = True
+            except TransportError as exc:  # includes the server dying mid-call
+                if isinstance(exc, RequestTimeout):
+                    seen["timeout"] = True
+                else:
+                    seen["error"] = str(exc)
+            except UnsafeCallError as exc:
+                seen["error"] = str(exc)
 
         async with anyio.create_task_group() as tasks:
             tasks.start_soon(call)
@@ -80,6 +86,8 @@ class CancellationHonoured(Check):
                 "notifications/cancelled",
                 {"requestId": conn.last_request_id, "reason": "mcp-touchstone cancellation test"},
             )
+        if "error" in seen:
+            raise NotApplicable(f"the call to cancel failed: {seen['error']}")
         if "timeout" in seen:
             return []
         late = seen["answered_at"] - cancelled_at
@@ -123,7 +131,8 @@ class ConcurrentRequests(Check):
 
         async def one() -> None:
             try:
-                replies.append(await session.probe(method, timeout=min(session.timeout, 5.0)))
+                # Generous: a server that answers one at a time is allowed, only drops are not.
+                replies.append(await session.probe(method, timeout=min(session.timeout * 2, 30)))
             except RequestTimeout:
                 replies.append("timeout")
             except TransportError as exc:
@@ -269,6 +278,7 @@ class SubscriptionAcknowledged(Check):
             refused = status >= 400 or any(m.kind == "error" for m in messages)
         elif isinstance(conn, StdioConnection):
             mark = len(conn.notifications)
+            dropped_before = conn.dropped["notifications"]
             try:
                 reply = await conn.request("subscriptions/listen", params, timeout=LISTEN_WAIT)
                 refused = reply.error is not None
@@ -277,6 +287,8 @@ class SubscriptionAcknowledged(Check):
             sub_id = conn.last_request_id
             await conn.notify("notifications/cancelled", {"requestId": sub_id})
             messages = conn.notifications[mark:]
+            if conn.dropped["notifications"] > dropped_before:
+                raise NotApplicable("the server sent too many notifications to follow this one")
         else:  # pragma: no cover - only two transports exist
             raise NotApplicable("unknown transport")
         if refused:

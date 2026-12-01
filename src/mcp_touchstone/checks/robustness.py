@@ -60,6 +60,16 @@ class MalformedMessages(Check):
 
     async def run(self, ctx: Context) -> list[Finding]:
         conn = ctx.session.conn
+        if isinstance(conn, StdioConnection):
+            conn.match_null_id = False
+            try:
+                return await self._run(ctx)
+            finally:
+                conn.match_null_id = True
+        return await self._run(ctx)
+
+    async def _run(self, ctx: Context) -> list[Finding]:
+        conn = ctx.session.conn
         findings: list[Finding] = []
         for name, frame in MALFORMED:
             if isinstance(conn, StdioConnection):
@@ -147,12 +157,16 @@ class InputFuzzing(Check):
             )
         if (problem := await still_alive(session)) is not None:
             raise NotApplicable(f"the server could not be fuzzed: {problem}")
-        per_tool = max(3, ctx.fuzz_budget // len(tools))
+        per_tool = max(1, ctx.fuzz_budget // len(tools))
+        sent = 0
         findings: list[Finding] = []
         hangs = 0
         for tool in tools:
             name = tool["name"]
             for case in mutations(tool.get("inputSchema"))[:per_tool]:
+                if sent >= ctx.fuzz_budget:
+                    break  # a hard cap: in sandbox or owner mode every call may have effects
+                sent += 1
                 where = f"tool {name!r}, {case.name}"
                 try:
                     reply = await session.call(
@@ -180,7 +194,10 @@ class InputFuzzing(Check):
                             f"{where}: the server crashed ({exc})", severity=Severity.HIGH
                         ),
                     ]
-                if trace := stack_trace_in([reply.error, reply.result]):
+                # For valid input the result is the tool's own output (a log reader may return a
+                # trace on purpose): only a protocol error is scanned then.
+                scanned = [reply.error, reply.result] if case.invalid else [reply.error]
+                if trace := stack_trace_in(scanned):
                     findings.append(
                         self.finding(f"{where}: the answer contains a stack trace", evidence=trace)
                     )

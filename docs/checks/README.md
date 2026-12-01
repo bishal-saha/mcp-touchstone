@@ -23,6 +23,8 @@ Spec references are relative to https://modelcontextprotocol.io/specification/20
 | [MCP-DEPR-002](MCP-DEPR-002.md) | no deprecated logging capability | info | modern |
 | [MCP-FAIL-001](MCP-FAIL-001.md) | cancelled requests are not answered | medium | legacy, modern |
 | [MCP-FAIL-002](MCP-FAIL-002.md) | concurrent requests are all answered | medium | legacy, modern |
+| [MCP-FAIL-003](MCP-FAIL-003.md) | results are bounded | medium | legacy, modern |
+| [MCP-FAIL-004](MCP-FAIL-004.md) | subscriptions are acknowledged first | high | modern |
 | [MCP-ROB-001](MCP-ROB-001.md) | survives malformed messages | high | legacy, modern |
 | [MCP-ROB-002](MCP-ROB-002.md) | tools survive and reject bad input | medium | legacy, modern |
 | [MCP-SCHM-001](MCP-SCHM-001.md) | inputSchema root is type "object" | high | legacy, modern |

@@ -7,8 +7,9 @@ whether the server follows the MCP specification, how it behaves when things go 
 it shows known security problems. It speaks both the current spec (2026-07-28) and the previous one
 (2025-11-25) and works out which one a server uses.
 
-> **Status: phase 2 of 7 (conformance).** 26 checks across conformance, transport and deprecation,
-> for both spec versions, plus `--with-official`. Not on PyPI yet.
+> **Status: phase 4 of 7 (robustness).** Checks for conformance, transport, deprecation, tool
+> schemas, robustness (malformed messages, input fuzzing) and failure behaviour (cancellation,
+> concurrency, large results, subscriptions), for both spec versions. Not on PyPI yet.
 
 ## Quick start
 
@@ -33,9 +34,19 @@ server could not be tested.
 
 ## Safe by default
 
-mcp-touchstone never calls a server's tools unless you allow it. It only discovers, lists, reads
-resources, gets prompts and sends deliberately invalid requests (an unknown method, a bad cursor, a
-wrong version, mismatched headers). Every report ends with the exact calls it made.
+| Mode | Tools it may call | How |
+|---|---|---|
+| `safe` (default) | tools the server marks `readOnlyHint: true`, plus `--allow-tool NAME` | stdio or HTTP |
+| `--mode sandbox` | every tool | stdio only: the server runs in Docker with no network, a read-only root, no capabilities, an unprivileged user and resource limits |
+| `--i-own-this-server` | every tool | HTTP servers you own (also needed for `--with-official`) |
+
+`readOnlyHint` is the server's own claim. Safe mode sends read-only tools only invalid or minimal
+inputs, but a server that lies about a destructive tool can still be harmed by it: test servers you
+do not trust with `--mode sandbox`. With no network inside the sandbox, `npx -y`/`uvx` cannot
+download; the server must run offline from the mounted folder (`--sandbox-mount`, default the
+current folder, read-only) or from `--sandbox-image`.
+
+Every report lists the exact calls it made and **each tool it called, with how many inputs**.
 
 ## How it proves itself
 

@@ -12,6 +12,7 @@ from mcp_touchstone.checks import Check, Context, Finding, NotApplicable, Severi
 from mcp_touchstone.fuzz import example
 from mcp_touchstone.protocol import Era
 from mcp_touchstone.transport import Reply, RequestTimeout, TransportError
+from mcp_touchstone.transport.http import HttpConnection
 from mcp_touchstone.transport.stdio import StdioConnection
 
 CANCEL_WAIT = 3.0  # how long to wait for an answer after cancelling
@@ -157,4 +158,146 @@ class ConcurrentRequests(Check):
                         f"{len(lists)} different tool lists"
                     )
                 ]
+        return []
+
+
+LARGE_REPLY = 4 * 1024 * 1024
+LISTEN_WAIT = 3.0
+SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId"
+ACKNOWLEDGED = "notifications/subscriptions/acknowledged"
+
+
+@register
+class BoundedResults(Check):
+    """Results stay a reasonable size.
+
+    A client keeps every result in memory and often passes it to a model, whose context is
+    limited. Large lists should be paginated and large content split or summarised. mcp-touchstone
+    reads the first listed resource and then looks at every reply of the run so far: one over
+    4 MiB is reported.
+    """
+
+    id = "MCP-FAIL-003"
+    title = "results are bounded"
+    suite = "failure"
+    severity = Severity.MEDIUM
+    spec_ref = "server/utilities/pagination; design §5.2.4 (heuristic 4 MiB threshold)"
+    late = True
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        resources = [r for r in ctx.inventory.resources if isinstance(r.get("uri"), str)]
+        if resources:
+            try:
+                await ctx.session.probe("resources/read", {"uri": resources[0]["uri"]})
+            except TransportError:
+                pass  # a failure here is another check's business; the sizes still count
+        big = sorted(
+            (
+                (e.reply.size, e.method)
+                for e in ctx.session.history
+                if e.reply is not None and e.reply.size > LARGE_REPLY
+            ),
+            reverse=True,
+        )
+        return [
+            self.finding(f"a {method} reply was {size / 1024 / 1024:.1f} MiB")
+            for size, method in big[:3]
+        ]
+
+
+def _filter(capabilities: dict[str, Any], resources: list[dict[str, Any]]) -> dict[str, Any]:
+    """The subscriptions/listen filter matching what the server declares it can notify."""
+    wanted: dict[str, Any] = {}
+    for capability, field in (
+        ("tools", "toolsListChanged"),
+        ("prompts", "promptsListChanged"),
+        ("resources", "resourcesListChanged"),
+    ):
+        declared = capabilities.get(capability)
+        if isinstance(declared, dict) and declared.get("listChanged") is True:
+            wanted[field] = True
+    declared = capabilities.get("resources")
+    uris = [r["uri"] for r in resources if isinstance(r.get("uri"), str)]
+    if isinstance(declared, dict) and declared.get("subscribe") is True and uris:
+        wanted["resourceSubscriptions"] = uris[:1]
+    return wanted
+
+
+def _subscription_of(message: Any) -> Any:
+    params = message.payload.get("params") if message.payload else None
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    return meta.get(SUBSCRIPTION_ID) if isinstance(meta, dict) else None
+
+
+@register
+class SubscriptionAcknowledged(Check):
+    """``subscriptions/listen`` is acknowledged first, with the subscription's id.
+
+    A 2026-07-28 server that declares ``listChanged`` (or resource ``subscribe``) must accept
+    ``subscriptions/listen`` and MUST send ``notifications/subscriptions/acknowledged`` as the
+    first message of the subscription, carrying the request's id in
+    ``_meta["io.modelcontextprotocol/subscriptionId"]``. Clients wait for that acknowledgement to
+    know the stream is live and which changes the server agreed to report.
+    """
+
+    id = "MCP-FAIL-004"
+    title = "subscriptions are acknowledged first"
+    suite = "failure"
+    severity = Severity.HIGH
+    spec_ref = "basic/patterns/subscriptions#acknowledgment"
+    eras = frozenset({Era.MODERN})
+    late = True
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        wanted = _filter(ctx.session.negotiation.capabilities, ctx.inventory.resources)
+        if not wanted:
+            raise NotApplicable("the server declares no listChanged or subscribe capability")
+        conn = ctx.session.conn
+        params, headers = ctx.session.prepare("subscriptions/listen", {"notifications": wanted})
+        messages: list[Any]
+        sub_id: Any
+        refused = False
+        if isinstance(conn, HttpConnection):
+            status, messages = await conn.stream_events(
+                "subscriptions/listen",
+                params,
+                headers=headers,
+                timeout=LISTEN_WAIT,
+                until=lambda m: m.method == ACKNOWLEDGED,
+            )
+            sub_id = conn.last_stream_id
+            refused = status >= 400 or any(m.kind == "error" for m in messages)
+        elif isinstance(conn, StdioConnection):
+            mark = len(conn.notifications)
+            try:
+                reply = await conn.request("subscriptions/listen", params, timeout=LISTEN_WAIT)
+                refused = reply.error is not None
+            except RequestTimeout:
+                pass  # expected: the subscription stays open
+            sub_id = conn.last_request_id
+            await conn.notify("notifications/cancelled", {"requestId": sub_id})
+            messages = conn.notifications[mark:]
+        else:  # pragma: no cover - only two transports exist
+            raise NotApplicable("unknown transport")
+        if refused:
+            return [
+                self.finding(
+                    "subscriptions/listen was refused although the server declares "
+                    f"{', '.join(sorted(wanted))}"
+                )
+            ]
+        ours = [m for m in messages if _subscription_of(m) == sub_id]
+        if not ours:
+            return [
+                self.finding(
+                    f"no {ACKNOWLEDGED} with subscription id {sub_id!r} within {LISTEN_WAIT:g} s"
+                )
+            ]
+        if ours[0].method != ACKNOWLEDGED:
+            return [
+                self.finding(
+                    f"the first message of the subscription was {ours[0].method}, "
+                    f"not {ACKNOWLEDGED}"
+                )
+            ]
         return []

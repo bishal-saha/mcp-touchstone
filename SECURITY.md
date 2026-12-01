@@ -15,8 +15,14 @@ mention.
 
 ## Safety model
 
-mcp-touchstone is safe by default: in phase 1 it only sends `server/discover`, `initialize` and
-the `*/list` calls, and never calls a tool. Every run prints the exact calls it made. Text that a
+mcp-touchstone is safe by default. In `safe` mode it calls only tools that the server marks
+`readOnlyHint: true` (plus any named with `--allow-tool`), and sends them invalid or minimal
+inputs. `readOnlyHint` is the server's own claim and the spec says to treat it as untrusted, so for
+servers you do not trust use `--mode sandbox`: the stdio server then runs in Docker with no
+network, a read-only root, no Linux capabilities, an unprivileged user and memory, CPU and process
+limits, and the container is always removed afterwards. HTTP servers get tool calls beyond safe
+mode only with `--i-own-this-server`. Every run prints the exact calls it made and each tool it
+called with how many inputs. Text that a
 server sends (tool names, descriptions, errors) is printed with control characters removed, so a
 malicious server cannot inject terminal escape codes into the report.
 

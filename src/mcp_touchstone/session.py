@@ -200,6 +200,13 @@ class Session:
             method, prepared, headers if headers is not None else computed, timeout, probe=True
         )
 
+    def prepare(
+        self, method: str, params: dict[str, Any] | None = None
+    ) -> tuple[dict[str, Any] | None, dict[str, str]]:
+        """The params and HTTP headers ``call`` would send (for checks that talk to the
+        connection directly, such as long-lived streams)."""
+        return self._prepare(method, params, self.negotiation.version)
+
     def _refuse_unsafe(self, method: str, params: dict[str, Any] | None = None) -> None:
         if method not in UNSAFE_METHODS or self.allow_unsafe:
             return

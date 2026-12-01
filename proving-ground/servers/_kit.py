@@ -20,6 +20,14 @@ META_VERSION = "io.modelcontextprotocol/protocolVersion"
 Handler = Callable[[dict[str, Any]], dict[str, Any]]
 
 
+class NoReply(Exception):
+    """Raised by a handler that wrote its own messages and must not send a response
+    (a subscription stays open until cancelled)."""
+
+
+CURRENT_ID: Any = None  # the id of the request being handled (subscriptions need it)
+
+
 class RpcError(Exception):
     def __init__(self, code: int, message: str, data: Any = None) -> None:
         super().__init__(message)
@@ -85,6 +93,8 @@ def answer(
     if not isinstance(params, dict):
         params = {}
     handler = handlers.get(method, fallback)
+    global CURRENT_ID
+    CURRENT_ID = message["id"]
     try:
         if handler is None:
             raise RpcError(-32601, "Method not found")
@@ -93,6 +103,8 @@ def answer(
         if check_modern:
             require_modern_version(params)
         return {"jsonrpc": "2.0", "id": message["id"], "result": handler(params)}
+    except NoReply:
+        return None
     except RpcError as exc:
         error: dict[str, Any] = {"code": exc.code, "message": exc.message}
         if exc.data is not None:

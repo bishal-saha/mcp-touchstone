@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from types import TracebackType
 from typing import Any, Literal, Self
@@ -112,6 +112,7 @@ class HttpConnection:
         self.notify_statuses: list[tuple[str, int]] = []
         self.dropped: Counter[str] = Counter()
         self._version_header: str | None = None  # last MCP-Protocol-Version sent
+        self.last_stream_id: int | None = None
         self._client = client
         self._owns_client = client is None
         self._ids = jsonrpc.IdAllocator()
@@ -254,6 +255,52 @@ class HttpConnection:
             for payload in sse.finish():
                 handle(payload)
         return final, notifications, clip(text), size
+
+    async def stream_events(
+        self,
+        method: str,
+        params: dict[str, Any] | None,
+        *,
+        headers: Mapping[str, str] | None = None,
+        timeout: float,
+        until: Callable[[Incoming], bool],
+    ) -> tuple[int, list[Incoming]]:
+        """POST a request whose answer is a long-lived SSE stream; collect messages until
+        ``until`` is true, the stream ends or ``timeout`` passes (never raises on timeout).
+        Closing the stream afterwards is the HTTP way to cancel the request."""
+        if self._client is None:
+            raise TransportError("connection is not open")
+        self.calls[method] += 1
+        messages: list[Incoming] = []
+        status = 0
+        request_id = self._ids.next()
+        with anyio.move_on_after(timeout):
+            try:
+                async with self._client.stream(
+                    "POST",
+                    self.url,
+                    content=jsonrpc.encode(jsonrpc.request(request_id, method, params)),
+                    headers=self._headers(headers),
+                    timeout=timeout,
+                ) as response:
+                    status = response.status_code
+                    content_type = response.headers.get("content-type", "").split(";")[0].strip()
+                    decoder = SseDecoder() if content_type == "text/event-stream" else None
+                    size = 0
+                    async for chunk in response.aiter_text():
+                        size += len(chunk)
+                        if size > MAX_BODY_CHARS:
+                            break
+                        payloads = decoder.feed(chunk) if decoder else [chunk]
+                        for payload in payloads:
+                            if payload.strip():
+                                messages.append(jsonrpc.parse_line(payload))
+                        if any(until(m) for m in messages):
+                            break
+            except httpx.HTTPError as exc:
+                raise TransportError(f"{method}: {exc.__class__.__name__}: {exc}") from exc
+        self.last_stream_id = request_id
+        return status, messages
 
     async def post_raw(
         self, body: bytes, *, headers: Mapping[str, str] | None = None, timeout: float = 10.0

@@ -9,12 +9,12 @@ servers:
   modern_minimal:
     era: modern
     failing: []
-    skipped: [MCP-CONF-005, MCP-CONF-006, MCP-DEPR-001, MCP-FAIL-001, MCP-SCHM-004, MCP-SCHM-005, MCP-TRAN-002,
+    skipped: [MCP-CONF-005, MCP-CONF-006, MCP-DEPR-001, MCP-FAIL-001, MCP-FAIL-004, MCP-SCHM-004, MCP-SCHM-005, MCP-TRAN-002,
               MCP-TRAN-003, MCP-TRAN-004, MCP-TRAN-005, MCP-TRAN-006, MCP-TRAN-007, MCP-TRAN-008]
   modern_rich:
     era: modern
     failing: []
-    skipped: [MCP-CONF-005, MCP-CONF-006, MCP-DEPR-001, MCP-FAIL-001, MCP-SCHM-004, MCP-SCHM-005, MCP-TRAN-002,
+    skipped: [MCP-CONF-005, MCP-CONF-006, MCP-DEPR-001, MCP-FAIL-001, MCP-FAIL-004, MCP-SCHM-004, MCP-SCHM-005, MCP-TRAN-002,
               MCP-TRAN-003, MCP-TRAN-004, MCP-TRAN-005, MCP-TRAN-006, MCP-TRAN-007, MCP-TRAN-008]
   legacy_minimal:
     era: legacy
@@ -74,13 +74,13 @@ servers:
     transport: http
     era: modern
     failing: []
-    skipped: [MCP-CONF-005, MCP-CONF-006, MCP-DEPR-001, MCP-FAIL-001, MCP-SCHM-004, MCP-SCHM-005, MCP-TRAN-001,
+    skipped: [MCP-CONF-005, MCP-CONF-006, MCP-DEPR-001, MCP-FAIL-001, MCP-FAIL-004, MCP-SCHM-004, MCP-SCHM-005, MCP-TRAN-001,
               MCP-TRAN-008, MCP-TRAN-009]
   http_sse_minimal:
     transport: http
     era: modern
     failing: []
-    skipped: [MCP-CONF-005, MCP-CONF-006, MCP-DEPR-001, MCP-FAIL-001, MCP-SCHM-004, MCP-SCHM-005, MCP-TRAN-001,
+    skipped: [MCP-CONF-005, MCP-CONF-006, MCP-DEPR-001, MCP-FAIL-001, MCP-FAIL-004, MCP-SCHM-004, MCP-SCHM-005, MCP-TRAN-001,
               MCP-TRAN-008, MCP-TRAN-009]
   http_no_header_check:
     transport: http
@@ -170,6 +170,15 @@ servers:
     era: modern
     # one defect: the liveness probe after a malformed message also arrives "while busy"
     failing: [MCP-FAIL-002, MCP-ROB-001]
+  listen_ok:
+    era: modern
+    failing: []
+  listen_no_ack:
+    era: modern
+    failing: [MCP-FAIL-004]
+  huge_resource:
+    era: modern
+    failing: [MCP-FAIL-003]
   silent:
     era: negotiation_error
     failing: []

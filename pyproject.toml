@@ -9,6 +9,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Bishal Saha" }]
 dependencies = [
     "anyio>=4.16.0",
+    "httpx>=0.29.0",
 ]
 
 [build-system]

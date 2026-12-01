@@ -18,6 +18,16 @@ def test_parse_error() -> None:
     assert msg.id == "a"
 
 
+def test_parse_error_with_null_id() -> None:
+    msg = jsonrpc.parse_line('{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"x"}}')
+    assert msg.kind == "error"
+    assert msg.id is None
+
+
+def test_null_id_on_a_result_is_invalid() -> None:
+    assert jsonrpc.parse_line('{"jsonrpc":"2.0","id":null,"result":{}}').kind == "invalid"
+
+
 def test_parse_notification() -> None:
     msg = jsonrpc.parse_line('{"jsonrpc":"2.0","method":"notifications/progress","params":{}}')
     assert msg.kind == "notification"

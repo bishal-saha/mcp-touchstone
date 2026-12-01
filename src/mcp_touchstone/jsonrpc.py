@@ -50,7 +50,9 @@ def parse_line(line: str) -> Incoming:
         return _invalid(line, 'missing or wrong "jsonrpc" (must be "2.0")', data)
 
     has_id = "id" in data
-    if has_id and not _valid_id(data["id"]):
+    # JSON-RPC allows "id": null only on an error the server could not tie to a request.
+    null_id_error = has_id and data["id"] is None and "error" in data and "method" not in data
+    if has_id and not null_id_error and not _valid_id(data["id"]):
         return _invalid(line, "id must be a string or an integer", data)
     msg_id: RequestId | None = data["id"] if has_id else None
 

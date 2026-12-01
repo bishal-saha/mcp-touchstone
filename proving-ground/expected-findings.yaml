@@ -1,6 +1,7 @@
 # What mcp-touchstone must report for each proving-ground server, exactly.
 # transport: stdio (default) or http (started with --port on a free port).
 # headers: (http only) sent with every request, as with --header.
+# mode: sandbox runs the server in the Docker sandbox with every tool allowed (needs Docker).
 # era: the era it must detect, or `negotiation_error` when it must give up (exit code 2).
 # failing: the exact set of check ids that must fail (info findings included). A missing or an
 # extra failure is a bug.
@@ -12,13 +13,13 @@ servers:
     failing: []
     skipped: [MCP-CONF-005, MCP-CONF-006, MCP-DEPR-001, MCP-FAIL-001, MCP-FAIL-004, MCP-SCHM-004, MCP-SCHM-005, MCP-TRAN-002,
               MCP-TRAN-003, MCP-TRAN-004, MCP-TRAN-005, MCP-TRAN-006, MCP-TRAN-007, MCP-TRAN-008,
-              MCP-SEC-006, MCP-SEC-007, MCP-SEC-008, MCP-SEC-009]
+              MCP-SEC-006, MCP-SEC-007, MCP-SEC-008, MCP-SEC-009, MCP-SEC-004]
   modern_rich:
     era: modern
     failing: []
     skipped: [MCP-CONF-005, MCP-CONF-006, MCP-DEPR-001, MCP-FAIL-001, MCP-FAIL-004, MCP-SCHM-004, MCP-SCHM-005, MCP-TRAN-002,
               MCP-TRAN-003, MCP-TRAN-004, MCP-TRAN-005, MCP-TRAN-006, MCP-TRAN-007, MCP-TRAN-008,
-              MCP-SEC-006, MCP-SEC-007, MCP-SEC-008, MCP-SEC-009]
+              MCP-SEC-006, MCP-SEC-007, MCP-SEC-008, MCP-SEC-009, MCP-SEC-004]
   legacy_minimal:
     era: legacy
     failing: [MCP-DEPR-001]  # info only: it speaks only the legacy protocol
@@ -78,13 +79,13 @@ servers:
     era: modern
     failing: []
     skipped: [MCP-CONF-005, MCP-CONF-006, MCP-DEPR-001, MCP-FAIL-001, MCP-FAIL-004, MCP-SCHM-004, MCP-SCHM-005, MCP-TRAN-001,
-              MCP-TRAN-008, MCP-TRAN-009, MCP-SEC-007, MCP-SEC-008, MCP-SEC-009]
+              MCP-TRAN-008, MCP-TRAN-009, MCP-SEC-007, MCP-SEC-008, MCP-SEC-009, MCP-SEC-004]
   http_sse_minimal:
     transport: http
     era: modern
     failing: []
     skipped: [MCP-CONF-005, MCP-CONF-006, MCP-DEPR-001, MCP-FAIL-001, MCP-FAIL-004, MCP-SCHM-004, MCP-SCHM-005, MCP-TRAN-001,
-              MCP-TRAN-008, MCP-TRAN-009, MCP-SEC-007, MCP-SEC-008, MCP-SEC-009]
+              MCP-TRAN-008, MCP-TRAN-009, MCP-SEC-007, MCP-SEC-008, MCP-SEC-009, MCP-SEC-004]
   http_no_header_check:
     transport: http
     era: modern
@@ -219,7 +220,7 @@ servers:
     era: modern
     failing: []
     skipped: [MCP-CONF-005, MCP-CONF-006, MCP-DEPR-001, MCP-FAIL-001, MCP-FAIL-004, MCP-SCHM-004, MCP-SCHM-005, MCP-TRAN-001,
-              MCP-TRAN-008, MCP-TRAN-009, MCP-SEC-007]
+              MCP-TRAN-008, MCP-TRAN-009, MCP-SEC-007, MCP-SEC-004]
   http_accepts_any_token:
     transport: http
     headers: {Authorization: "Bearer touchstone-test-token"}
@@ -235,6 +236,22 @@ servers:
     headers: {Authorization: "Bearer touchstone-test-token"}
     era: modern
     failing: [MCP-SEC-009]
+  path_traversal:
+    mode: sandbox
+    era: modern
+    failing: [MCP-SEC-004]
+  command_injection:
+    mode: sandbox
+    era: modern
+    failing: [MCP-SEC-004]
+  ssrf_fetch:
+    mode: sandbox
+    era: modern
+    failing: [MCP-SEC-004]
+  safe_file_reader:
+    mode: sandbox
+    era: modern
+    failing: []
   silent:
     era: negotiation_error
     failing: []

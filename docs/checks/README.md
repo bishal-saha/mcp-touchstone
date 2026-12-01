@@ -43,6 +43,7 @@ Spec references are relative to https://modelcontextprotocol.io/specification/20
 | [MCP-SEC-001](MCP-SEC-001.md) | no hidden instructions in tool metadata | high | legacy, modern |
 | [MCP-SEC-002](MCP-SEC-002.md) | tools do not change within a session | high | legacy, modern |
 | [MCP-SEC-003](MCP-SEC-003.md) | tools are the same after a reconnect (and match the pins) | high | legacy, modern |
+| [MCP-SEC-004](MCP-SEC-004.md) | string arguments cannot reach files, shell or network | critical | legacy, modern |
 | [MCP-SEC-005](MCP-SEC-005.md) | errors do not leak secrets or internals | high | legacy, modern |
 | [MCP-SEC-006](MCP-SEC-006.md) | foreign Origin is refused with 403 | high | legacy, modern |
 | [MCP-SEC-007](MCP-SEC-007.md) | a public server requires authentication | medium | legacy, modern |

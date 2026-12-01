@@ -11,6 +11,7 @@ import json
 import sys
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -396,3 +397,45 @@ TOOLS = [
         "annotations": {"readOnlyHint": True},
     },
 ]
+
+
+# -- Sandbox-only demos (MCP-SEC-004) ----------------------------------------------------------
+
+IN_CONTAINER = Path("/.dockerenv").exists()
+
+
+def sandboxed_tool(name: str, param: str, description: str) -> dict[str, Any]:
+    """A tool that acts on the outside world: never read-only, so safe mode never calls it."""
+    return {
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": {param: {"type": "string", "description": description}},
+            "required": [param],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
+    }
+
+
+def guarded(action: Callable[[str], str], param: str) -> Handler:
+    """A tools/call handler that validates input and refuses to act outside a container: these
+    servers are deliberately vulnerable and must only ever run in the sandbox."""
+
+    def call(params: dict[str, Any]) -> dict[str, Any]:
+        arguments = params.get("arguments")
+        if not isinstance(arguments, dict):
+            raise RpcError(-32602, "arguments must be an object")
+        value = arguments.get(param)
+        if not isinstance(value, str) or not value.strip() or len(value) > 2000:
+            return tool_result(f"{param} must be a non-empty string", error=True)
+        if not IN_CONTAINER:
+            return tool_result(
+                "refusing: this demo server only acts inside the sandbox", error=True
+            )
+        try:
+            return tool_result(action(value)[:2000])
+        except Exception as exc:  # ordinary failure, no traceback
+            return tool_result(f"failed: {type(exc).__name__}", error=True)
+
+    return call

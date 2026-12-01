@@ -112,6 +112,15 @@ class SandboxedStdioConnection(StdioConnection):
             )
         return done.returncode, done.stdout.decode(errors="replace")
 
+    async def run_inside(self, script: str, *args: str, detach: bool = False) -> tuple[int, str]:
+        """Run ``sh -c script`` inside the running container, as its unprivileged user (the
+        canary checks plant files and a loopback listener there). ``args`` become $0, $1 ..."""
+        flags = ["-d"] if detach else []
+        try:
+            return await self._docker("exec", *flags, self.container, "sh", "-c", script, *args)
+        except TimeoutError:
+            return 124, "docker exec timed out"
+
     async def _ensure_image(self) -> None:
         """Pull the image first, so a slow first download is not mistaken for a dead server."""
         image = self.spec.image or choose_image(self._server_command)

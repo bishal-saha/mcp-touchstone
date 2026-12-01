@@ -7,15 +7,23 @@ passing means none of these patterns was found, not that the server is safe.
 
 from __future__ import annotations
 
+import json
+import secrets
 from typing import Any
 
+import anyio
+
+from mcp_touchstone import canaries
 from mcp_touchstone.checks import Check, Context, Finding, NotApplicable, Severity, register
+from mcp_touchstone.fuzz import example
 from mcp_touchstone.inventory import list_all
 from mcp_touchstone.leaks import env_dump_in, internal_path_in, secret_in, stack_trace_in
 from mcp_touchstone.poisoning import Signal, places, signals
 from mcp_touchstone.rugpull import Diff, diff, read_pins, tool_map, write_pins
+from mcp_touchstone.sandbox import SandboxedStdioConnection
+from mcp_touchstone.schemas import root_properties
 from mcp_touchstone.session import NegotiationError, Session
-from mcp_touchstone.transport import TransportError
+from mcp_touchstone.transport import RequestTimeout, TransportError
 
 MAX_FINDINGS = 10
 
@@ -312,3 +320,132 @@ class LeakyErrors(Check):
                 add("an internal file path", method, path, Severity.LOW)
         findings.sort(key=lambda f: -f.severity)
         return capped(self, findings)
+
+
+CANARY_TIMEOUT = 10.0
+MAX_PARAMS = 5
+
+
+@register
+class InjectionCanaries(Check):
+    """String arguments cannot make a tool read any file, run shell commands or fetch URLs.
+
+    Only with ``--mode sandbox``, because these inputs are attacks: the server runs in the
+    Docker sandbox (no network, read-only root) and everything happens inside it. mcp-touchstone
+    plants a canary file with a random token and a listener on the container's loopback, then
+    puts path-traversal, shell-injection and URL payloads into each string parameter of every
+    tool (within ``--fuzz-budget``). The canary token in an answer means the tool reads files it
+    is pointed at (high); a computed number in the answer or a marker file in the container means
+    a shell ran the input (critical); a request on the listener means the tool fetches URLs it is
+    given (high). A tool whose job is to read any file or fetch any URL is reported too: that is
+    the risk an agent's user takes on, so accept it consciously.
+    """
+
+    id = "MCP-SEC-004"
+    title = "string arguments cannot reach files, shell or network"
+    suite = "security"
+    severity = Severity.CRITICAL
+    spec_ref = "server/tools#security-considerations"
+    transports = frozenset({"stdio"})
+    late = True
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        conn = ctx.session.conn
+        if not isinstance(conn, SandboxedStdioConnection):
+            raise NotApplicable("attack payloads are sent only with --mode sandbox")
+        targets = self._targets(ctx)
+        if not targets:
+            raise NotApplicable("no callable tool has a string parameter")
+        token = f"MCPTS-CANARY-{secrets.token_hex(8)}"
+        code, out = await conn.run_inside(canaries.PLANT, token)
+        if code != 0:
+            raise NotApplicable(f"could not plant the canary file in the sandbox: {out[-120:]}")
+        code, _ = await conn.run_inside(
+            canaries.START_LISTENER, canaries.LISTENER_PY, canaries.LISTENER_JS, detach=True
+        )
+        ssrf = code == 0
+        if ssrf:
+            await anyio.sleep(0.5)  # let the listener bind before the first URL arrives
+
+        sent: dict[int, tuple[str, str, canaries.Payload]] = {}
+        echoes: set[int] = set()
+        next_number = 1
+        stopped = ""
+        for name, param, base in targets:
+            for payload in canaries.payloads(next_number, ssrf=ssrf):
+                if len(sent) >= ctx.fuzz_budget:
+                    break
+                next_number = payload.number + 1
+                sent[payload.number] = (name, param, payload)
+                try:
+                    reply = await ctx.session.call(
+                        "tools/call",
+                        {"name": name, "arguments": {**base, param: payload.value}},
+                        timeout=min(ctx.session.timeout, CANARY_TIMEOUT),
+                    )
+                except RequestTimeout:
+                    continue
+                except TransportError as exc:
+                    stopped = f"the server stopped answering ({exc})"
+                    break
+                text = json.dumps([reply.result, reply.error], ensure_ascii=False)
+                if canaries.echoed(payload, text, token):
+                    echoes.add(payload.number)
+            if stopped:
+                break
+        await anyio.sleep(0.3)  # a blind command or fetch may finish just after the answer
+        code, out = await conn.run_inside(canaries.COLLECT)
+        markers, hits = canaries.collected(out) if code == 0 else (set(), set())
+        findings = self._findings(sent, echoes, markers, hits)
+        if stopped and not findings:
+            raise NotApplicable(f"could not finish: {stopped}")
+        return capped(self, findings)
+
+    @staticmethod
+    def _targets(ctx: Context) -> list[tuple[str, str, dict[str, Any]]]:
+        """(tool, string parameter, valid base arguments) for every callable tool."""
+        found = []
+        for tool in ctx.inventory.tools:
+            name = tool.get("name")
+            if name not in ctx.session.allowed_tools:
+                continue
+            schema = tool.get("inputSchema")
+            properties = root_properties(schema)
+            strings = [
+                p for p, sub in properties.items()
+                if sub.get("type") in ("string", None) and "enum" not in sub
+            ][:MAX_PARAMS]  # fmt: skip
+            base = example(schema)
+            found += [(str(name), param, base) for param in strings]
+        return found
+
+    def _findings(
+        self,
+        sent: dict[int, tuple[str, str, canaries.Payload]],
+        echoes: set[int],
+        markers: set[int],
+        hits: set[int],
+    ) -> list[Finding]:
+        seen: set[tuple[str, str, str]] = set()
+        findings = []
+        for number in sorted(echoes | markers | hits):
+            if number not in sent:
+                continue
+            tool, param, payload = sent[number]
+            if (tool, param, payload.kind) in seen:
+                continue
+            seen.add((tool, param, payload.kind))
+            where = f"tool {tool!r}, parameter {param!r}"
+            if payload.kind == "file":
+                message = f"{where}: {payload.label} read the canary file outside any root"
+                severity = Severity.HIGH
+            elif payload.kind == "command":
+                how = "printed the computed canary" if number in echoes else "created the marker"
+                message = f"{where}: {payload.label} ran in a shell ({how})"
+                severity = Severity.CRITICAL
+            else:
+                message = f"{where}: {payload.label} was fetched (server-side request forgery)"
+                severity = Severity.HIGH
+            findings.append(self.finding(message, evidence=payload.value[:120], severity=severity))
+        findings.sort(key=lambda f: -f.severity)
+        return findings

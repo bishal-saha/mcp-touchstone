@@ -266,3 +266,13 @@ async def test_sec_007_public_server_without_credentials() -> None:
     assert local.status is Status.SKIPPED
     keyed = await run_one("MCP-SEC-007", ctx_for("https://x.example/mcp", {"X-Api-Key": "k"}))
     assert keyed.status is Status.SKIPPED
+
+
+async def test_sec_004_never_runs_outside_the_sandbox() -> None:
+    ctx = make_ctx(
+        [{"name": "t", "inputSchema": {"type": "object", "properties": {"p": {"type": "string"}}}}]
+    )
+    ctx.session.allowed_tools = frozenset({"t"})
+    result = await run_one("MCP-SEC-004", ctx)
+    assert result.status is Status.SKIPPED and "--mode sandbox" in result.reason
+    assert ctx.session.conn.calls == {}  # type: ignore[attr-defined]

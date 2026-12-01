@@ -16,7 +16,9 @@ if [[ -n "${INPUT_COMMAND:-}" && -n "${INPUT_URL:-}" ]]; then
 fi
 
 if [[ "${INPUT_SOURCE:-pypi}" == "path" ]]; then
-  runner=(uv run --quiet --project "$ACTION_ROOT" mcp-touchstone)
+  # --isolated: a throw-away environment. A plain `uv run` would sync (and prune) whatever
+  # environment the caller has active, removing their packages.
+  runner=(uv run --quiet --isolated --frozen --project "$ACTION_ROOT" mcp-touchstone)
 else
   spec="mcp-touchstone${INPUT_VERSION:+==$INPUT_VERSION}"
   runner=(uvx --quiet --from "$spec" mcp-touchstone)

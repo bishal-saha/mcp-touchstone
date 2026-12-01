@@ -16,7 +16,7 @@ def run_action(tmp_path: Path, **inputs: str) -> tuple[dict[str, str], Path]:
     output = tmp_path / "github_output"
     sarif = tmp_path / "out.sarif"
     env = {
-        **os.environ,
+        **{k: v for k, v in os.environ.items() if not k.startswith(("UV_", "VIRTUAL_ENV"))},
         "GITHUB_OUTPUT": str(output),
         "ACTION_ROOT": str(ROOT),
         "INPUT_SOURCE": "path",
@@ -58,6 +58,20 @@ def test_inputs_are_split_not_evaluated(tmp_path: Path) -> None:
     )
     assert not marker.exists()  # no shell ever ran the input
     assert outputs["exit-code"] == "2"  # "$(touch" is not a valid option: refused, not executed
+
+
+def test_the_callers_environment_is_left_alone(tmp_path: Path) -> None:
+    # The first version ran `uv run --project`, which synced the active environment and removed
+    # packages from it while the test suite was running in it.
+    import anthropic  # an optional extra: a plain sync would uninstall it
+
+    run_action(
+        tmp_path, command="python proving-ground/servers/modern_minimal.py", args="--suite schema"
+    )
+    import importlib
+
+    importlib.import_module("anyio._core._subprocesses")
+    assert Path(anthropic.__file__).exists()
 
 
 def test_command_and_url_together_are_refused(tmp_path: Path) -> None:

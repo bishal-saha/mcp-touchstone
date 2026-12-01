@@ -4,7 +4,7 @@ mode) and schema-guided input fuzzing (calls tools, so it follows the tool polic
 from __future__ import annotations
 
 from mcp_touchstone.checks import Check, Context, Finding, NotApplicable, Severity, register
-from mcp_touchstone.fuzz import mutations
+from mcp_touchstone.fuzz import Case, mutations
 from mcp_touchstone.leaks import stack_trace_in
 from mcp_touchstone.protocol import Era
 from mcp_touchstone.session import Session
@@ -119,6 +119,7 @@ class MalformedMessages(Check):
 
 
 FUZZ_TIMEOUT = 10.0
+SLOW_TIMEOUT = 60.0  # one longer wait, to tell a slow tool from a hung one
 MAX_HANGS = 2
 MAX_FINDINGS = 10
 
@@ -142,6 +143,30 @@ class InputFuzzing(Check):
     severity = Severity.MEDIUM
     spec_ref = "server/tools#error-handling; server/tools#security-considerations"
     late = True
+
+    async def _slow_or_hung(self, session: Session, name: str, case: Case, wait: float) -> Finding:
+        """A valid input got no answer within ``wait``: send it again with a long timeout. An
+        answer means a slow tool (low); none means it hangs on valid input (medium: it might
+        still be a tool that runs for minutes, so not high)."""
+        try:
+            await session.call(
+                "tools/call", {"name": name, "arguments": case.arguments}, timeout=SLOW_TIMEOUT
+            )
+        except RequestTimeout:
+            return self.finding(
+                f"tool {name!r}: valid input got no answer within {SLOW_TIMEOUT:g} s, while the "
+                "server still answers other requests (hung, or extremely slow)",
+                severity=Severity.MEDIUM,
+            )
+        except TransportError as exc:
+            return self.finding(
+                f"tool {name!r}: the server crashed on valid input ({exc})", severity=Severity.HIGH
+            )
+        return self.finding(
+            f"tool {name!r}: valid input took longer than {wait:g} s (a slow tool; the fuzzer "
+            "skipped it)",
+            severity=Severity.LOW,
+        )
 
     async def run(self, ctx: Context) -> list[Finding]:
         session = ctx.session
@@ -179,15 +204,9 @@ class InputFuzzing(Check):
                     wait = min(session.timeout, FUZZ_TIMEOUT)
                     alive = await still_alive(session) is None
                     if alive and not answered and not case.invalid:
-                        # Valid input, never answered yet, server fine otherwise: most likely a
-                        # tool that is slow by design. Every case would wait as long: skip it.
-                        findings.append(
-                            self.finding(
-                                f"tool {name!r}: valid input got no answer within {wait:g} s, "
-                                "while the server still answers other requests (a slow tool?)",
-                                severity=Severity.LOW,
-                            )
-                        )
+                        # Valid input, nothing answered yet, server fine otherwise: slow by
+                        # design, or hung on every input. Wait once, much longer, to tell.
+                        findings.append(await self._slow_or_hung(session, name, case, wait))
                         break
                     hangs += 1
                     detail = (
@@ -202,7 +221,7 @@ class InputFuzzing(Check):
                         return [
                             *findings,
                             self.finding(
-                                "stopped fuzzing after repeated hangs", severity=Severity.HIGH
+                                "stopped fuzzing after repeated hangs", severity=Severity.INFO
                             ),
                         ]
                     continue

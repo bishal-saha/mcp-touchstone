@@ -80,10 +80,17 @@ async def test_rob_002_slow_valid_input_is_low_and_input_specific_hang_is_high()
         session.allowed_tools = frozenset({"t"})
         return Context(session=session, inventory=Inventory(tools=[tool]))
 
-    slow = session_for(RequestTimeout("slow"))
+    # Hung on every input (the review's case): a long second wait gets nothing either → medium.
+    hung_everywhere = session_for(RequestTimeout("never"))
+    (result,) = await run_checks(hung_everywhere, [REGISTRY["MCP-ROB-002"]], after_close=False)
+    assert [f.severity for f in result.findings] == [Severity.MEDIUM]
+    assert "hung, or extremely slow" in result.findings[0].message
+
+    # Slow by design: the first short wait times out, the long one is answered → low.
+    slow = session_for([RequestTimeout("slow"), ok({"content": []})])
     (result,) = await run_checks(slow, [REGISTRY["MCP-ROB-002"]], after_close=False)
     assert [f.severity for f in result.findings] == [Severity.LOW]
-    assert "a slow tool?" in result.findings[0].message
+    assert "a slow tool" in result.findings[0].message
 
     def picky(params: dict | None) -> object:  # answers everything but odd Unicode
         args = (params or {}).get("arguments")

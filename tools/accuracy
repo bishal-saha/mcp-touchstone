@@ -74,6 +74,22 @@ def failing(report: Any) -> set[str]:
     return {o.check_id for o in report.outcomes if o.status is Status.FAILED}
 
 
+def problems(report: Any, expected: dict[str, Any]) -> list[str]:
+    """Everything else the integration test compares: era, skipped checks, crashed checks."""
+    found = []
+    if report.negotiation.era.value != expected["era"]:
+        found.append(f"era {report.negotiation.era.value}, expected {expected['era']}")
+    crashed = sorted(o.check_id for o in report.outcomes if o.status is Status.ERROR)
+    if crashed:
+        found.append("crashed: " + ", ".join(crashed))
+    if "skipped" in expected:
+        skipped = {o.check_id for o in report.outcomes if o.status is Status.SKIPPED}
+        if skipped != set(expected["skipped"]):
+            diff = sorted(skipped ^ set(expected["skipped"]))
+            found.append("skipped set differs: " + ", ".join(diff))
+    return found
+
+
 async def measure(name: str, expected: dict[str, Any], image: str | None, sandbox: bool) -> ServerResult:
     wanted = set(expected.get("failing", []))
     mode = expected.get("mode", "safe")
@@ -104,6 +120,7 @@ async def measure(name: str, expected: dict[str, Any], image: str | None, sandbo
                 Target(command=[sys.executable, str(GROUND / "servers" / f"{name}.py")]), timeout=timeout
             )
         result.actual = failing(report)
+        result.problems = problems(report, expected)
     except RunFailed:
         result.actual = {"negotiation_error"}
     return result
@@ -127,18 +144,28 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--write", action="store_true", help="update README.md and docs/accuracy.md")
     parser.add_argument("--no-sandbox", dest="sandbox", action="store_false", help="skip the Docker servers")
+    parser.add_argument("--allow-skips", action="store_true", help="let --write publish a table with servers not run")
     args = parser.parse_args()
     card = anyio.run(main_async, args)
     today = dt.date.today().isoformat()
     summary = summary_markdown(card, version=__version__, date=today)
     print(summary)
+    if args.write and totals_skipped(card) and not args.allow_skips:
+        print("not writing: some servers were not run (Docker missing or python:3.12-slim not pulled?); "
+              "fix that, or pass --allow-skips", file=sys.stderr)
+        return 1
     if args.write:
         readme = ROOT / "README.md"
         readme.write_text(replace_block(readme.read_text(), summary))
         (ROOT / "docs" / "accuracy.md").write_text(full_markdown(card, version=__version__, date=today))
         print("wrote README.md and docs/accuracy.md", file=sys.stderr)
     totals = card.totals()
-    return 0 if totals["missed"] == 0 and totals["clean_with_alarm"] == 0 else 1
+    clean = totals["missed"] == 0 and totals["clean_with_alarm"] == 0
+    return 0 if clean and totals["other_problems"] == 0 and totals["extra_on_defect"] == 0 else 1
+
+
+def totals_skipped(card: Scorecard) -> int:
+    return card.totals()["skipped"]
 
 
 if __name__ == "__main__":

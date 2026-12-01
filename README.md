@@ -73,8 +73,7 @@ server could not be tested.
 | `--mode sandbox` | every tool | stdio only: the server runs in Docker with no network, a read-only root, no capabilities, an unprivileged user and resource limits |
 | `--i-own-this-server` | every tool | HTTP servers you own (also needed for `--with-official`) |
 
-`readOnlyHint` is the server's own claim. Safe mode sends read-only tools only invalid or minimal
-inputs, but a server that lies about a destructive tool can still be harmed by it: test servers you
+`readOnlyHint` is the server's own claim. Safe mode sends read-only tools the fuzz catalogue (a minimal valid input, invalid inputs, a very long string, unusual characters), but a server that lies about a destructive tool can still be harmed by it: test servers you
 do not trust with `--mode sandbox`. With no network inside the sandbox, `npx -y`/`uvx` cannot
 download; the server must run offline from the mounted folder (`--sandbox-mount`, default the
 current folder, read-only) or from `--sandbox-image`.

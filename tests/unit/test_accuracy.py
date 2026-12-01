@@ -37,8 +37,15 @@ def test_totals() -> None:
         "false_alarms_clean": 1,
         "clean_with_alarm": 1,
         "extra_on_defect": 1,
+        "other_problems": 0,
         "skipped": 1,
     }
+
+
+def test_era_and_skip_mismatches_are_counted() -> None:
+    card = Scorecard([ServerResult("x", set(), set(), problems=["era legacy, expected modern"])])
+    assert card.totals()["other_problems"] == 1
+    assert "**mismatch**" in full_markdown(card, version="0.1.0", date="2026-12-01")
 
 
 def test_summary_and_full_table() -> None:

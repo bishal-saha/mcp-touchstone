@@ -25,6 +25,9 @@ class ServerResult:
     actual: set[str]  # failing check ids; {"negotiation_error"} when the run could not start
     mode: str = "safe"
     skipped: str | None = None  # why it was not run (e.g. no Docker)
+    # Other differences from the expectations: wrong era, a different set of skipped checks, a
+    # check that crashed. Any of them makes the server's row wrong, like a false alarm.
+    problems: list[str] = field(default_factory=list)
 
     @property
     def clean(self) -> bool:
@@ -62,6 +65,7 @@ class Scorecard:
             "false_alarms_clean": sum(len(r.extra) for r in ran if r.clean),
             "clean_with_alarm": sum(1 for r in ran if r.clean and r.extra),
             "extra_on_defect": sum(len(r.extra) for r in ran if not r.clean),
+            "other_problems": sum(len(r.problems) for r in ran),
             "skipped": len(self.results) - len(ran),
         }
 
@@ -83,6 +87,7 @@ def summary_markdown(card: Scorecard, *, version: str, date: str, link: bool = T
         f"({_percent(t['detected'], t['planted'])}) |",
         f"| Clean servers with a false alarm | {alarms} |",
         f"| Unexpected findings on defect servers | {t['extra_on_defect']} |",
+        f"| Other mismatches (era, skipped or crashed checks) | {t['other_problems']} |",
         f"| Servers run | {t['servers']} ({t['defect_servers']} with defects, "
         f"{t['clean_servers']} clean) |",
     ]
@@ -96,6 +101,8 @@ def full_markdown(card: Scorecard, *, version: str, date: str) -> str:
     for r in sorted(card.results, key=lambda r: (r.clean, r.name)):
         if r.skipped:
             verdict = f"not run: {r.skipped}"
+        elif r.problems:
+            verdict = "**mismatch**"
         elif r.clean:
             verdict = "clean, no alarm" if not r.extra else "**false alarm**"
         elif not r.missed and not r.extra:
@@ -108,6 +115,7 @@ def full_markdown(card: Scorecard, *, version: str, date: str) -> str:
             notes.append("missed: " + ", ".join(sorted(r.missed)))
         if r.extra:
             notes.append("unexpected: " + ", ".join(sorted(r.extra)))
+        notes += r.problems
         rows.append(f"| `{r.name}` | {r.mode} | {expected} | {verdict} | {'; '.join(notes)} |")
     return "\n".join(
         [

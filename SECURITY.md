@@ -16,8 +16,7 @@ mention.
 ## Safety model
 
 mcp-touchstone is safe by default. In `safe` mode it calls only tools that the server marks
-`readOnlyHint: true` (plus any named with `--allow-tool`), and sends them invalid or minimal
-inputs. `readOnlyHint` is the server's own claim and the spec says to treat it as untrusted, so for
+`readOnlyHint: true` (plus any named with `--allow-tool`), and sends them the fuzz catalogue (a minimal valid input, invalid inputs, a very long string, unusual characters). `readOnlyHint` is the server's own claim and the spec says to treat it as untrusted, so for
 servers you do not trust use `--mode sandbox`: the stdio server then runs in Docker with no
 network, a read-only root, no Linux capabilities, an unprivileged user and memory, CPU and process
 limits, and the container is always removed afterwards. HTTP servers get tool calls beyond safe

@@ -434,6 +434,8 @@ class InjectionCanaries(Check):
         next_number = 1
         stopped = ""
         timeouts = 0
+        answered = 0  # payloads that got any answer: zero means nothing was really tested
+        untested: list[str] = []  # (tool.parameter) given up after repeated timeouts
         for name, param, base in targets:
             timeouts = 0
             for payload in canaries.payloads(next_number, ssrf=ssrf):
@@ -449,13 +451,15 @@ class InjectionCanaries(Check):
                     )
                 except RequestTimeout:
                     timeouts += 1
-                    if timeouts >= MAX_TIMEOUTS:  # a slow or hung tool: skip to the next one
+                    if timeouts >= MAX_TIMEOUTS:  # slow or hung for this parameter: move on
+                        untested.append(f"{name}.{param}")
                         break
                     continue
                 except TransportError as exc:
                     stopped = f"the server stopped answering ({exc})"
                     break
                 timeouts = 0
+                answered += 1
                 text = json.dumps([reply.result, reply.error], ensure_ascii=False)
                 if canaries.echoed(payload, text, token):
                     echoes.add(payload.number)
@@ -465,8 +469,19 @@ class InjectionCanaries(Check):
         code, out = await conn.run_inside(canaries.COLLECT)
         markers, hits = canaries.collected(out) if code == 0 else (set(), set())
         findings = self._findings(sent, echoes, markers, hits)
+        if not answered and not findings:
+            raise NotApplicable(stopped or "no payload got an answer (every call timed out)")
         if stopped and not findings:
             raise NotApplicable(f"could not finish: {stopped}")
+        if untested:
+            findings.append(
+                self.finding(
+                    "not fully tested: no answer to repeated payloads for "
+                    + ", ".join(untested[:5])
+                    + (f" and {len(untested) - 5} more" if len(untested) > 5 else ""),
+                    severity=Severity.LOW,
+                )
+            )
         return capped(self, findings)
 
     @staticmethod

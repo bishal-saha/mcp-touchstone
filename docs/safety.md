@@ -12,7 +12,7 @@ be the reason a server lost data, and it must never be a way to attack the machi
 | `--i-own-this-server` | every tool | HTTP servers you own |
 
 `readOnlyHint` is the server's own claim; the spec says clients must treat it as untrusted. Safe
-mode sends read-only tools only minimal or invalid inputs, but a server that lies about a
+mode sends read-only tools the fuzz catalogue (a minimal valid input, invalid inputs, a very long string, unusual characters), but a server that lies about a
 destructive tool can still be harmed by it. **For a server you do not trust, use `--mode
 sandbox`.** Every report lists each tool called and how many inputs it received.
 

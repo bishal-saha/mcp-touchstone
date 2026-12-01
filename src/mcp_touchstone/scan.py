@@ -23,9 +23,11 @@ NODE_IMAGE = "node:24-bookworm-slim"
 PYTHON_IMAGE = "python:3.12-slim"
 ECOSYSTEMS = ("npm", "pypi", "local")
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
-_VERSION = re.compile(r"[A-Za-z0-9.+-]{1,40}")
+# An exact release (1.2.3, 2026.11.27, 1.0.0-rc.1), never a range or a tag such as "latest".
+_VERSION = re.compile(r"\d+(\.\d+)+([-+][A-Za-z0-9.]+)?")
 _PACKAGE = re.compile(r"(@[a-z0-9-]+/)?[A-Za-z0-9._-]+")
 DISCLOSURE_DAYS = 90
+SERIOUS = ("critical", "high", "medium")
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,15 @@ def load_servers(path: Path) -> list[Server]:
             raise ValueError(f"{where}: command must be a non-empty list of strings")
         if any(not re.fullmatch(r"[a-z0-9.+-]+", p) for p in server.apt):
             raise ValueError(f"{where}: apt packages must be plain names")
+        texts = [*server.setup, *server.env.values(), *server.env.keys(), *server.command]
+        if any("\n" in t or "\r" in t for t in texts):
+            raise ValueError(f"{where}: no line breaks in setup, env or command")
+        if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k) for k in server.env):
+            raise ValueError(f"{where}: env names must be plain variable names")
+        if server.ecosystem == "local":
+            local = Path(server.package)
+            if local.is_absolute() or ".." in local.parts:
+                raise ValueError(f"{where}: a local package must be a folder inside the repository")
         servers.append(server)
     ids = [s.id for s in servers]
     if len(set(ids)) != len(ids):
@@ -145,18 +156,21 @@ def aggregate(outcomes: list[ServerOutcome], *, version: str, date: str) -> str:
     """Counts only: which checks fail how often. No server is named or lettered; with a small,
     public list of servers, even "server A" rows could be matched to a project."""
     tested = [o for o in outcomes if o.report is not None]
-    per_check: Counter[str] = Counter()
+    per_check: Counter[str] = Counter()  # servers with a finding of medium or higher
     titles: dict[str, str] = {}
     suites: Counter[str] = Counter()
     severities: Counter[str] = Counter()
     for outcome in tested:
         failing = outcome.failing()
+        serious = set()
         for item in failing:
-            per_check[item["id"]] += 1
             titles[item["id"]] = item["title"]
             for finding in item["findings"]:
                 severities[finding["severity"]] += 1
-        for suite in {item["suite"] for item in failing}:
+            if any(f["severity"] in SERIOUS for f in item["findings"]):
+                per_check[item["id"]] += 1
+                serious.add(item["suite"])
+        for suite in serious:
             suites[suite] += 1
     clean = sum(1 for o in tested if not o.failing())
     lines = [
@@ -174,6 +188,10 @@ def aggregate(outcomes: list[ServerOutcome], *, version: str, date: str) -> str:
         "aggregated on purpose: specific findings go to maintainers privately first, with "
         f"{DISCLOSURE_DAYS} days before any specific mention.",
         "",
+        "Counts are per server and include only findings of medium severity or higher. Servers "
+        "built on the same SDK can share one cause, so a count is not a number of independent "
+        "bugs.",
+        "",
         "## Servers failing each check",
         "",
         "| Check | Servers failing it |",
@@ -183,7 +201,7 @@ def aggregate(outcomes: list[ServerOutcome], *, version: str, date: str) -> str:
             for check, count in sorted(per_check.items(), key=lambda kv: (-kv[1], kv[0]))
         ],
         "",
-        "## Servers with at least one failing check, by suite",
+        "## Servers with a medium-or-higher finding, by suite",
         "",
         "| Suite | Servers |",
         "|---|---|",
@@ -228,10 +246,15 @@ in an isolated container (no network, read-only file system), started as `{comma
 
 {items}
 
-How to reproduce (inside a container, as we did):
+How to reproduce, as we did (mcp-touchstone is not published yet; we can send the exact build):
+
+```dockerfile
+{dockerfile(server).rstrip()}
+```
 
 ```bash
-mcp-touchstone run --mode sandbox -- {command}
+docker build -t scan-{server.id} .
+mcp-touchstone run --mode sandbox --sandbox-image scan-{server.id} --sandbox-mount none -- {command}
 ```
 
 We have not shared these details with anyone. We plan to mention them publicly no earlier than

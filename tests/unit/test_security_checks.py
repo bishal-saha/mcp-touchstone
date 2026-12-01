@@ -308,3 +308,24 @@ async def test_sec_004_listener_is_verified_not_assumed() -> None:
     other = header + "   0: 0100007F:1F90 00000000:0000 0A 0\n"
     assert await InjectionCanaries._listening(Conn(listening))  # type: ignore[arg-type]
     assert not await InjectionCanaries._listening(Conn(other))  # type: ignore[arg-type]
+
+
+async def test_sec_004_is_not_passed_when_every_payload_times_out() -> None:
+    from mcp_touchstone.sandbox import SandboxedStdioConnection, SandboxSpec
+    from mcp_touchstone.transport import RequestTimeout
+
+    class Conn(SandboxedStdioConnection):
+        async def run_inside(self, script: str, *args: str, detach: bool = False) -> Any:
+            return 0, ""  # canary planted; no listener (no SSRF)
+
+        async def request(self, method: str, params: Any = None, **_: Any) -> Any:
+            raise RequestTimeout("never")
+
+    conn = Conn(["python", "x.py"], SandboxSpec(image="python:3.12-slim", mount=None))
+    ctx = make_ctx(
+        [{"name": "t", "inputSchema": {"type": "object", "properties": {"p": {"type": "string"}}}}]
+    )
+    ctx.session.conn = conn
+    ctx.session.allowed_tools = frozenset({"t"})
+    result = await run_one("MCP-SEC-004", ctx)
+    assert result.status is Status.SKIPPED and "no payload got an answer" in result.reason

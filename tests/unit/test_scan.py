@@ -63,6 +63,9 @@ def test_the_real_server_list_loads_and_pins_versions() -> None:
         ('version = "1.0; curl evil"', "plain names"),
         ('ecosystem = "cargo"', "ecosystem must be"),
         ("command = []", "command must be"),
+        ('version = "latest"', "plain names"),
+        ('version = "2"', "plain names"),
+        ('env = { A = "x\\nRUN curl evil" }', "no line breaks"),
     ],
 )
 def test_values_that_reach_a_dockerfile_are_checked(tmp_path: Path, text: str, error: str) -> None:
@@ -109,7 +112,8 @@ def test_aggregate_names_no_server() -> None:
         ServerOutcome(server(id="delta-server"), None, 2, "could not start"),
     ]
     text = aggregate(outcomes, version="0.1.0", date="2026-12-01")
-    assert "| MCP-SEC-001 title of MCP-SEC-001 | 2 of 3 |" in text
+    assert "| MCP-SEC-001 title of MCP-SEC-001 | 1 of 3 |" in text  # the low one does not count
+    assert "same SDK can share one cause" in text
     assert "Servers tested: **3** of 4 listed; with no failing check: **1**" in text
     for name in ("alpha", "beta", "gamma", "delta", "mcp-server-time", "server A"):
         assert name not in text
@@ -127,3 +131,21 @@ def test_disclosure_only_for_security_or_breakage() -> None:
     draft = disclosure_draft(crash, version="0.1.0", today=today)
     assert draft is not None and draft.startswith("# DRAFT (not sent)")
     assert "2027-03-01" in draft and "To: https://x/security" in draft
+
+
+def test_local_packages_stay_inside_the_repository(tmp_path: Path) -> None:
+    path = tmp_path / "s.toml"
+    path.write_text(
+        '[[server]]\nid = "x"\necosystem = "local"\npackage = "/home/someone"\n'
+        'version = "0.0.0"\ncommand = ["python", "x.py"]\n'
+    )
+    with pytest.raises(ValueError, match="inside the repository"):
+        load_servers(path)
+
+
+def test_disclosure_repro_builds_the_image() -> None:
+    crash = ServerOutcome(server(), report(failed("MCP-ROB-002", "robustness", "high")), 1)
+    draft = disclosure_draft(crash, version="0.1.0", today=dt.date(2026, 12, 1))
+    assert draft is not None
+    assert "pip install --no-cache-dir mcp-server-time==1.0" in draft
+    assert "--sandbox-image scan-time --sandbox-mount none -- mcp-server-time" in draft

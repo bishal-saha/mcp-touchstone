@@ -157,6 +157,10 @@ ones. CI runs mcp-touchstone against all of them and checks the result **exactly
 or a false alarm fails the build. Integration tests also run it against a real server built with the
 official MCP Python SDK, over both transports and both spec versions.
 
+<!-- accuracy:start -->
+*Run `tools/accuracy --write` from the repository root to fill in this table.*
+<!-- accuracy:end -->
+
 ## Development
 
 ```bash

@@ -1,0 +1,145 @@
+#!/usr/bin/env -S uv run --quiet python
+"""Measure mcp-touchstone on the proving ground and write the accuracy table.
+
+    tools/accuracy             # print the summary
+    tools/accuracy --write     # also update README.md (between the accuracy markers) and docs/accuracy.md
+    tools/accuracy --no-sandbox
+
+Runs every server in proving-ground/expected-findings.yaml exactly as the integration test does
+(HTTP servers on a free port, sandbox servers in a throw-away image when Docker is there).
+The numbers you publish must come from running this in the public repository.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+import anyio
+import yaml
+
+from mcp_touchstone import __version__
+from mcp_touchstone.accuracy import ServerResult, Scorecard, full_markdown, replace_block, summary_markdown
+from mcp_touchstone.checks import Status
+from mcp_touchstone.report import RunFailed, Target, run_target
+from mcp_touchstone.sandbox import SandboxSpec
+from mcp_touchstone.session import ToolPolicy
+
+ROOT = Path(__file__).resolve().parent.parent
+GROUND = ROOT / "proving-ground"
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def start_http(name: str) -> tuple[subprocess.Popen[bytes], str]:
+    port = free_port()
+    process = subprocess.Popen([sys.executable, str(GROUND / "servers" / f"{name}.py"), "--port", str(port)])
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with socket.socket() as sock:
+            if sock.connect_ex(("127.0.0.1", port)) == 0:
+                break
+        time.sleep(0.05)
+    return process, f"http://127.0.0.1:{port}/mcp"
+
+
+def build_image() -> str | None:
+    if shutil.which("docker") is None:
+        return None
+    if subprocess.run(["docker", "image", "inspect", "python:3.12-slim"], capture_output=True).returncode:
+        return None
+    context = Path(tempfile.mkdtemp())
+    shutil.copytree(GROUND, context / "proving-ground", ignore=shutil.ignore_patterns("__pycache__"))
+    (context / "Dockerfile").write_text("FROM python:3.12-slim\nCOPY proving-ground /work/proving-ground\nWORKDIR /work\n")
+    tag = f"mcp-touchstone-accuracy:{uuid.uuid4().hex[:8]}"
+    subprocess.run(["docker", "build", "-q", "-t", tag, str(context)], check=True, capture_output=True)
+    shutil.rmtree(context)
+    return tag
+
+
+def failing(report: Any) -> set[str]:
+    return {o.check_id for o in report.outcomes if o.status is Status.FAILED}
+
+
+async def measure(name: str, expected: dict[str, Any], image: str | None, sandbox: bool) -> ServerResult:
+    wanted = set(expected.get("failing", []))
+    mode = expected.get("mode", "safe")
+    if expected.get("era") == "negotiation_error":
+        wanted = {"negotiation_error"}
+    result = ServerResult(name, wanted, set(), mode=mode)
+    try:
+        if mode == "sandbox":
+            if not sandbox or image is None:
+                result.skipped = "needs Docker and python:3.12-slim"
+                return result
+            report = await run_target(
+                Target(command=["python", f"proving-ground/servers/{name}.py"]),
+                timeout=30,
+                policy=ToolPolicy(mode="sandbox"),
+                sandbox=SandboxSpec(image=image, mount=None),
+            )
+        elif expected.get("transport") == "http":
+            process, url = start_http(name)
+            try:
+                report = await run_target(Target(url=url, headers=expected.get("headers")), timeout=5)
+            finally:
+                process.terminate()
+                process.wait(timeout=10)
+        else:
+            timeout = 1 if "negotiation_error" in wanted else 5
+            report = await run_target(
+                Target(command=[sys.executable, str(GROUND / "servers" / f"{name}.py")]), timeout=timeout
+            )
+        result.actual = failing(report)
+    except RunFailed:
+        result.actual = {"negotiation_error"}
+    return result
+
+
+async def main_async(args: argparse.Namespace) -> Scorecard:
+    expectations = yaml.safe_load((GROUND / "expected-findings.yaml").read_text())["servers"]
+    image = build_image() if args.sandbox else None
+    card = Scorecard()
+    try:
+        for name in sorted(expectations):
+            print(f"  {name}", file=sys.stderr)
+            card.results.append(await measure(name, expectations[name], image, args.sandbox))
+    finally:
+        if image:
+            subprocess.run(["docker", "rmi", "-f", image], capture_output=True)
+    return card
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--write", action="store_true", help="update README.md and docs/accuracy.md")
+    parser.add_argument("--no-sandbox", dest="sandbox", action="store_false", help="skip the Docker servers")
+    args = parser.parse_args()
+    card = anyio.run(main_async, args)
+    today = dt.date.today().isoformat()
+    summary = summary_markdown(card, version=__version__, date=today)
+    print(summary)
+    if args.write:
+        readme = ROOT / "README.md"
+        readme.write_text(replace_block(readme.read_text(), summary))
+        (ROOT / "docs" / "accuracy.md").write_text(full_markdown(card, version=__version__, date=today))
+        print("wrote README.md and docs/accuracy.md", file=sys.stderr)
+    totals = card.totals()
+    return 0 if totals["missed"] == 0 and totals["clean_with_alarm"] == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

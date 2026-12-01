@@ -7,6 +7,7 @@ run could not get as far as the checks (bad arguments, server would not start, n
 from __future__ import annotations
 
 from enum import StrEnum
+from pathlib import Path
 from typing import Annotated
 
 import anyio
@@ -16,6 +17,7 @@ from rich.text import Text
 
 from mcp_touchstone import __version__
 from mcp_touchstone.checks import Severity, all_checks
+from mcp_touchstone.docs import write_docs
 from mcp_touchstone.official import OFFICIAL_PACKAGE
 from mcp_touchstone.report import OfficialOptions, RunFailed, Target, run_target
 from mcp_touchstone.report.terminal import render_terminal, safe_text
@@ -125,9 +127,17 @@ def run(
 
 
 @app.command("checks")
-def list_checks() -> None:
+def list_checks(
+    markdown: Annotated[
+        Path | None, typer.Option(help="Write one Markdown page per check into this folder.")
+    ] = None,
+) -> None:
     """List every check with its id, eras and severity."""
     console = Console(highlight=False)
+    if markdown is not None:
+        written = write_docs(markdown)
+        console.print(f"wrote {len(written)} pages to {markdown}")
+        return
     for check in all_checks():
         eras = "+".join(sorted(era.value for era in check.eras))
         console.print(f"{check.id}  {check.severity.label:<8}  {eras:<13}  {check.title}")

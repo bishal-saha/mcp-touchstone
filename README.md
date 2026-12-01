@@ -7,8 +7,8 @@ whether the server follows the MCP specification, how it behaves when things go 
 it shows known security problems. It speaks both the current spec (2026-07-28) and the previous one
 (2025-11-25) and works out which one a server uses.
 
-> **Status: phase 1 of 7 (skeleton).** It connects, detects the spec version, lists what the server
-> offers and runs the first two checks. Not on PyPI yet.
+> **Status: phase 2 of 7 (conformance).** 26 checks across conformance, transport and deprecation,
+> for both spec versions, plus `--with-official`. Not on PyPI yet.
 
 ## Quick start
 
@@ -17,10 +17,21 @@ uv sync
 uv run mcp-touchstone run -- python proving-ground/servers/noisy_stdout.py
 uv run mcp-touchstone run --url http://127.0.0.1:8000/mcp
 uv run mcp-touchstone checks
+# also run the official MCP conformance suite (HTTP only; it calls tools, so only on your server):
+uv run mcp-touchstone run --url http://127.0.0.1:8000/mcp --with-official --i-own-this-server
 ```
+
+Every check is documented, with the spec rule it enforces and why it matters, in
+[`docs/checks/`](docs/checks/README.md).
 
 Exit codes: `0` no finding at or above `--fail-on` (default `high`), `1` at least one, `2` the
 server could not be tested.
+
+## Safe by default
+
+mcp-touchstone never calls a server's tools unless you allow it. It only discovers, lists, reads
+resources, gets prompts and sends deliberately invalid requests (an unknown method, a bad cursor, a
+wrong version, mismatched headers). Every report ends with the exact calls it made.
 
 ## How it proves itself
 
@@ -50,8 +61,9 @@ make test-integration   # proving ground + official SDK reference
 ## Related tools
 
 - [MCP conformance suite](https://github.com/modelcontextprotocol/conformance) (official): protocol
-  conformance for SDK authors. mcp-touchstone tests deployed servers black-box and adds robustness,
-  failure-behaviour and security checks.
+  conformance for SDK authors. mcp-touchstone tests deployed servers black-box, safely, and adds
+  robustness, failure-behaviour and security checks; `--with-official` runs the official suite too
+  and shows both in one report.
 - [MCP Inspector](https://github.com/modelcontextprotocol/inspector) (official): an interactive
   debugger. mcp-touchstone is an automated test suite for CI.
 

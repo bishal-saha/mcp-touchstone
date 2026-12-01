@@ -10,6 +10,7 @@ authors = [{ name = "Bishal Saha" }]
 dependencies = [
     "anyio>=4.16.0",
     "httpx>=0.29.0",
+    "jsonschema>=4.26.0",
     "rich>=15.0.0",
     "typer>=0.29.3",
 ]
@@ -33,6 +34,7 @@ dev = [
     "pytest-timeout>=2.4.0",
     "pyyaml>=6.0.4",
     "ruff>=0.17.6",
+    "types-jsonschema>=4.26.0.20261006",
     "types-pyyaml>=6.0.12.20261122",
 ]
 

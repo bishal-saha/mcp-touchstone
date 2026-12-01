@@ -21,6 +21,9 @@ Spec references are relative to https://modelcontextprotocol.io/specification/20
 | [MCP-CONF-015](MCP-CONF-015.md) | error replies are well formed | high | legacy, modern |
 | [MCP-DEPR-001](MCP-DEPR-001.md) | server supports the current protocol version | info | legacy |
 | [MCP-DEPR-002](MCP-DEPR-002.md) | no deprecated logging capability | info | modern |
+| [MCP-SCHM-001](MCP-SCHM-001.md) | inputSchema root is type "object" | high | legacy, modern |
+| [MCP-SCHM-002](MCP-SCHM-002.md) | tool schemas are valid JSON Schema | high | legacy, modern |
+| [MCP-SCHM-013](MCP-SCHM-013.md) | required parameters are declared consistently | medium | legacy, modern |
 | [MCP-TRAN-001](MCP-TRAN-001.md) | stdout carries only MCP messages | high | legacy, modern |
 | [MCP-TRAN-002](MCP-TRAN-002.md) | Mcp-Method header must match the body | high | modern |
 | [MCP-TRAN-003](MCP-TRAN-003.md) | MCP-Protocol-Version header is required | high | modern |

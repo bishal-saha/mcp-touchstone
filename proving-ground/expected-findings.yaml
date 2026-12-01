@@ -100,6 +100,15 @@ servers:
     transport: http
     era: legacy
     failing: [MCP-TRAN-008, MCP-DEPR-001]
+  schema_not_object:
+    era: modern
+    failing: [MCP-SCHM-001]
+  schema_invalid:
+    era: modern
+    failing: [MCP-SCHM-002]
+  required_not_declared:
+    era: modern
+    failing: [MCP-SCHM-013]
   silent:
     era: negotiation_error
     failing: []

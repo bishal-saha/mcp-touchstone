@@ -117,7 +117,7 @@ def register[C: type[Check]](cls: C) -> C:
 
 def all_checks() -> list[type[Check]]:
     # Importing the suite modules runs their @register decorators.
-    from mcp_touchstone.checks import conformance, deprecation, transport  # noqa: F401
+    from mcp_touchstone.checks import conformance, deprecation, schema, transport  # noqa: F401
 
     return [REGISTRY[check_id] for check_id in sorted(REGISTRY)]
 

@@ -1,0 +1,123 @@
+"""Phase 3: tool-schema quality checks (static: they read the inventory, send nothing)."""
+
+from typing import Any
+
+import pytest
+
+from mcp_touchstone.checks import Context, Severity, Status, run_checks
+from mcp_touchstone.inventory import Inventory
+from mcp_touchstone.protocol import Era
+from mcp_touchstone.schemas import dialect_problem, walk
+from mcp_touchstone.session import Negotiation, Session
+from tests.fakes import FakeConnection
+
+pytestmark = pytest.mark.anyio
+
+
+def ctx(tools: list[Any], era: Era = Era.MODERN) -> Context:
+    version = "2026-07-28" if era is Era.MODERN else "2025-11-25"
+    n = Negotiation(era=era, version=version, capabilities={"tools": {}})
+    return Context(
+        session=Session(FakeConnection(), n, timeout=5), inventory=Inventory(tools=tools)
+    )
+
+
+def tool(name: str = "get_weather", **fields: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "name": name,
+        "description": "Current weather for one city.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"city": {"type": "string", "description": "City name"}},
+            "required": ["city"],
+        },
+        "annotations": {"readOnlyHint": True},
+    }
+    return {**base, **fields}
+
+
+async def outcome(check_id: str, tools: list[Any], era: Era = Era.MODERN) -> Any:
+    from mcp_touchstone.checks import REGISTRY, all_checks
+
+    all_checks()
+    [result] = await run_checks(ctx(tools, era), [REGISTRY[check_id]])
+    return result
+
+
+# -- helpers ---------------------------------------------------------------------------------------
+
+
+def test_dialects() -> None:
+    assert dialect_problem({"type": "object"}) is None
+    assert dialect_problem({"$schema": "http://json-schema.org/draft-07/schema#"}) is None
+    assert dialect_problem({"$schema": "https://example.com/mine"}) == (
+        "unknown dialect: 'https://example.com/mine'"
+    )
+    problem = dialect_problem({"type": "object", "properties": {"a": {"minimum": "x"}}})
+    assert problem is not None and "properties/a/minimum" in problem
+
+
+def test_deeply_nested_schema_does_not_crash() -> None:
+    schema: dict[str, Any] = {"type": "object"}
+    node = schema
+    for _ in range(5000):
+        node["not"] = {}
+        node = node["not"]
+    assert isinstance(dialect_problem(schema), (str, type(None)))
+    assert sum(1 for _ in walk(schema)) <= 70  # walk stops at MAX_DEPTH
+
+
+def test_walk_marks_static_reachability() -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "a": {"type": "object", "properties": {"b": {"type": "string"}}},
+            "c": {"type": "array", "items": {"type": "string"}},
+        },
+        "oneOf": [{"properties": {"d": {"type": "string"}}}],
+    }
+    static = {path: reachable for path, _, reachable in walk(schema)}
+    assert static["/properties/a/properties/b"] is True
+    assert static["/properties/c/items/0"] is False
+    assert static["/oneOf/0/properties/d"] is False
+
+
+# -- p3-s01 ----------------------------------------------------------------------------------------
+
+
+async def test_schm_001() -> None:
+    assert (await outcome("MCP-SCHM-001", [tool()])).status is Status.PASSED
+    bad = tool(inputSchema={"type": "array"})
+    assert "'array'" in (await outcome("MCP-SCHM-001", [bad])).findings[0].message
+
+
+async def test_schm_001_skips_without_tools() -> None:
+    assert (await outcome("MCP-SCHM-001", [])).status is Status.SKIPPED
+
+
+async def test_schm_002_unknown_dialect_is_info() -> None:
+    schema = {"$schema": "https://example.com/mine", "type": "object"}
+    [finding] = (await outcome("MCP-SCHM-002", [tool(inputSchema=schema)])).findings
+    assert finding.severity is Severity.INFO
+
+
+async def test_schm_002_checks_output_schema() -> None:
+    bad = tool(outputSchema={"type": "objekt"})
+    [finding] = (await outcome("MCP-SCHM-002", [bad])).findings
+    assert "outputSchema" in finding.message
+
+
+async def test_schm_013_both_directions() -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "city": {"type": "string", "description": "City (required)."},
+            "unit": {"type": "string", "description": "c or f"},
+        },
+        "required": ["unit", "country"],
+    }
+    findings = (await outcome("MCP-SCHM-013", [tool(inputSchema=schema)])).findings
+    assert [(f.severity, f.message.split(": ")[1]) for f in findings] == [
+        (Severity.MEDIUM, "required parameter 'country' is not in properties"),
+        (Severity.LOW, "parameter 'city' says it is required but is not in required"),
+    ]

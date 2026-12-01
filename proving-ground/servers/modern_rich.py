@@ -20,7 +20,7 @@ EXTRA = {
     "description": "Weather alerts for one city.",
     "inputSchema": {
         "type": "object",
-        "properties": {"city": {"type": "string"}},
+        "properties": {"city": {"type": "string", "description": "City name, e.g. Pune"}},
         "required": ["city"],
         "additionalProperties": False,
     },

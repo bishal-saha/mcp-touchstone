@@ -95,3 +95,18 @@ async def test_shutdown_records_an_early_exit() -> None:
         await conn.request("boom", timeout=5)
     await conn.aclose()
     assert conn.shutdown == "exited"
+
+
+@pytest.mark.parametrize(
+    ("shutdown", "failed"), [("eof", False), ("exited", False), ("terminate", True), ("kill", True)]
+)
+async def test_exits_on_eof_check(shutdown: str, failed: bool) -> None:
+    from mcp_touchstone.checks.transport import ExitsOnEof
+
+    conn = FakeConnection()
+    conn.shutdown = shutdown  # type: ignore[attr-defined]
+    session = Session(conn, Negotiation(era=Era.MODERN, version=MODERN), timeout=5)
+    [outcome] = await run_checks(
+        Context(session=session, inventory=Inventory()), [ExitsOnEof], after_close=True
+    )
+    assert (outcome.status is Status.FAILED) is failed

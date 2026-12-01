@@ -58,6 +58,9 @@ servers:
   logging_capability:
     era: modern
     failing: [MCP-DEPR-002]
+  ignores_eof:
+    era: modern
+    failing: [MCP-TRAN-009]
   http_modern_minimal:
     transport: http
     era: modern

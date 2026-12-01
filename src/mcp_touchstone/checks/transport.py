@@ -276,3 +276,32 @@ class NotificationAccepted(Check):
             for method, status in statuses
             if status != 202
         ]
+
+
+@register
+class ExitsOnEof(Check):
+    """A stdio server exits when its stdin is closed.
+
+    Closing stdin is the only portable way to tell a stdio server to stop, and the spec says
+    servers SHOULD exit promptly when stdin reaches end-of-file. A server that needs a signal
+    lingers after every client disconnect, and on Windows (no signals) it may never stop.
+    """
+
+    id = "MCP-TRAN-009"
+    title = "server exits when stdin closes"
+    suite = "transport"
+    severity = Severity.MEDIUM
+    spec_ref = "basic/transports/stdio#shutdown"
+    transports = frozenset({"stdio"})
+    after_close = True
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        shutdown = getattr(ctx.session.conn, "shutdown", None)
+        if shutdown in ("terminate", "kill"):
+            how = "SIGTERM" if shutdown == "terminate" else "SIGKILL"
+            return [
+                self.finding(
+                    f"the server kept running after stdin closed; it stopped only after {how}"
+                )
+            ]
+        return []

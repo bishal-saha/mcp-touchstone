@@ -16,7 +16,8 @@ from rich.text import Text
 
 from mcp_touchstone import __version__
 from mcp_touchstone.checks import Severity, all_checks
-from mcp_touchstone.report import RunFailed, Target, run_target
+from mcp_touchstone.official import OFFICIAL_PACKAGE
+from mcp_touchstone.report import OfficialOptions, RunFailed, Target, run_target
 from mcp_touchstone.report.terminal import render_terminal, safe_text
 
 app = typer.Typer(
@@ -70,15 +71,44 @@ def run(
     fail_on: Annotated[
         SeverityChoice, typer.Option(help="Exit 1 if any finding is at least this severe.")
     ] = SeverityChoice.high,
+    with_official: Annotated[
+        bool, typer.Option(help="Also run the official MCP conformance suite (HTTP only).")
+    ] = False,
+    i_own_this_server: Annotated[
+        bool,
+        typer.Option(
+            help="Allow tests that call tools (the official suite does). Only on a "
+            "server you own, ideally a test instance."
+        ),
+    ] = False,
+    official_package: Annotated[
+        str, typer.Option(help="npm package (and version) of the official suite.")
+    ] = OFFICIAL_PACKAGE,
 ) -> None:
     """Test one MCP server: `mcp-touchstone run -- npx my-server` or `--url http://.../mcp`."""
     console = Console(highlight=False)
     if bool(command) == bool(url):
         console.print("Give either a command after -- or --url, not both and not neither.")
         raise typer.Exit(2)
+    official = None
+    if with_official:
+        if not url:
+            console.print(
+                "--with-official needs --url: the official suite tests HTTP servers only."
+            )
+            raise typer.Exit(2)
+        if not i_own_this_server:
+            console.print(
+                "--with-official calls the server's tools, which may change data. "
+                "Add --i-own-this-server if this is your own (test) server."
+            )
+            raise typer.Exit(2)
+        official = OfficialOptions(package=official_package)
     target = Target(command=list(command)) if command else Target(url=url)
     try:
-        report = anyio.run(lambda: run_target(target, profile=profile.value, timeout=timeout))
+        report = anyio.run(
+            lambda: run_target(target, profile=profile.value, timeout=timeout, official=official)
+        )
     except RunFailed as exc:
         console.print(
             Text(f"Could not test {target.describe()}: {safe_text(exc)}", style="bold red")

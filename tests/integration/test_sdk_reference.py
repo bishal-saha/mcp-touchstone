@@ -1,5 +1,6 @@
 """The official MCP Python SDK (mcp 2.3.0, dual-era) as the real-world reference server."""
 
+import os
 import socket
 import subprocess
 import sys
@@ -12,7 +13,7 @@ import pytest
 
 from mcp_touchstone.checks import Status
 from mcp_touchstone.protocol import Era
-from mcp_touchstone.report import Report, Target, run_target
+from mcp_touchstone.report import OfficialOptions, Report, Target, run_target
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
@@ -96,3 +97,14 @@ async def test_http_legacy_profile(http_url: str) -> None:
     assert report.negotiation.era is Era.LEGACY
     assert_inventory(report)
     assert report.calls.get("HTTP DELETE") == 1  # the legacy session was ended
+
+
+@pytest.mark.skipif(
+    os.environ.get("RUN_OFFICIAL") != "1",
+    reason="needs Node.js and network access to npm; run with RUN_OFFICIAL=1",
+)
+async def test_with_official_suite(http_url: str) -> None:
+    report = await run_target(Target(url=http_url), timeout=15, official=OfficialOptions())
+    official = [o for o in report.outcomes if o.suite == "official"]
+    assert sum(o.status is Status.PASSED for o in official) > 50
+    assert not [o for o in official if o.status is Status.ERROR]

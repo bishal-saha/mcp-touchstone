@@ -22,6 +22,8 @@ from mcp_touchstone.checks import (
     run_checks,
 )
 from mcp_touchstone.inventory import Inventory, collect_inventory
+from mcp_touchstone.official import OFFICIAL_PACKAGE, OFFICIAL_TIMEOUT, run_official
+from mcp_touchstone.protocol import LATEST_LEGACY, LATEST_MODERN, Era
 from mcp_touchstone.session import Negotiation, NegotiationError, Profile, negotiate
 from mcp_touchstone.transport import Connection, TransportError
 from mcp_touchstone.transport.http import HttpConnection
@@ -80,7 +82,19 @@ class RunFailed(Exception):
         return self.message
 
 
-async def run_target(target: Target, *, profile: Profile = "auto", timeout: float = 10.0) -> Report:
+@dataclass(frozen=True)
+class OfficialOptions:
+    package: str = OFFICIAL_PACKAGE
+    timeout: float = OFFICIAL_TIMEOUT
+
+
+async def run_target(
+    target: Target,
+    *,
+    profile: Profile = "auto",
+    timeout: float = 10.0,
+    official: OfficialOptions | None = None,
+) -> Report:
     conn: Connection
     if target.command is not None:
         conn = StdioConnection(target.command)
@@ -99,6 +113,13 @@ async def run_target(target: Target, *, profile: Profile = "auto", timeout: floa
         outcomes = await run_checks(ctx, all_checks())
     # The connection is closed now; some checks look at how the server shut down.
     outcomes += await run_checks(ctx, all_checks(), after_close=True)
+    if official is not None and target.url is not None:
+        version = session.negotiation.version
+        if version not in (LATEST_MODERN, LATEST_LEGACY):
+            version = LATEST_LEGACY if session.era is Era.LEGACY else LATEST_MODERN
+        outcomes += await run_official(
+            target.url, version=version, package=official.package, timeout=official.timeout
+        )
     outcomes.sort(key=lambda outcome: outcome.check_id)
     return Report(
         tool_version=__version__,

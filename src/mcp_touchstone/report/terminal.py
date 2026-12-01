@@ -96,7 +96,12 @@ def _render_outcomes(console: Console, outcomes: list[Outcome]) -> None:
         by_suite[outcome.suite].append(outcome)
     for suite in sorted(by_suite):
         console.print(Text(f"  {suite}", style="bold"))
-        for outcome in by_suite[suite]:
+        shown = by_suite[suite]
+        if suite == "official":  # can be 150+ checks: count the passes, list the rest
+            passed = sum(1 for o in shown if o.status is Status.PASSED)
+            console.print(Text(f"    {passed} official checks passed", style="green"))
+            shown = [o for o in shown if o.status is not Status.PASSED]
+        for outcome in shown:
             line = Text(f"    {_MARK[outcome.status]} ", style=_STYLE[outcome.status])
             line.append(f"{outcome.check_id}  {outcome.title}")
             if outcome.reason:

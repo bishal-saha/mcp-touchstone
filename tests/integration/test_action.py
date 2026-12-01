@@ -1,0 +1,65 @@
+"""p6-s07: the Action's run script, run locally exactly as the composite step runs it."""
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.integration
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def run_action(tmp_path: Path, **inputs: str) -> tuple[dict[str, str], Path]:
+    output = tmp_path / "github_output"
+    sarif = tmp_path / "out.sarif"
+    env = {
+        **os.environ,
+        "GITHUB_OUTPUT": str(output),
+        "ACTION_ROOT": str(ROOT),
+        "INPUT_SOURCE": "path",
+        "INPUT_SARIF": str(sarif),
+        **{f"INPUT_{key.upper()}": value for key, value in inputs.items()},
+    }
+    done = subprocess.run(
+        [str(ROOT / "action" / "run.sh")],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert done.returncode == 0, done.stderr  # the script itself never fails the step
+    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    return outputs, sarif
+
+
+def test_a_defect_gives_exit_1_and_a_sarif(tmp_path: Path) -> None:
+    outputs, sarif = run_action(
+        tmp_path,
+        command="python proving-ground/servers/poisoned_description.py",
+        args="--suite security --no-config",
+    )
+    assert outputs["exit-code"] == "1"
+    results = json.loads(sarif.read_text())["runs"][0]["results"]
+    assert [r["ruleId"] for r in results] == ["MCP-SEC-001"]
+    location = results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+    assert location == "proving-ground/servers/poisoned_description.py"
+
+
+def test_inputs_are_split_not_evaluated(tmp_path: Path) -> None:
+    marker = tmp_path / "pwned"
+    outputs, _ = run_action(
+        tmp_path,
+        command=f"python proving-ground/servers/modern_minimal.py; touch {marker}",
+        args=f"--suite schema $(touch {marker})",
+    )
+    assert not marker.exists()  # no shell ever ran the input
+    assert outputs["exit-code"] == "2"  # "$(touch" is not a valid option: refused, not executed
+
+
+def test_command_and_url_together_are_refused(tmp_path: Path) -> None:
+    outputs, _ = run_action(tmp_path, command="python x.py", url="http://127.0.0.1:9/mcp")
+    assert outputs["exit-code"] == "2"

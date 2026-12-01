@@ -1,0 +1,41 @@
+# Runs the Action from this repository (source: path) against the proving ground.
+name: Action self-test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  clean-server-passes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./action
+        with:
+          source: path
+          command: python proving-ground/servers/modern_minimal.py
+          upload-sarif: "false"
+
+  defects-fail-and-upload:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: touchstone
+        continue-on-error: true
+        uses: ./action
+        with:
+          source: path
+          command: python proving-ground/servers/poisoned_description.py
+          args: --suite security
+          category: proving-ground-poisoned
+      - name: The defect must have failed the run
+        env:
+          CODE: ${{ steps.touchstone.outputs.exit-code }}
+        run: test "$CODE" = "1"

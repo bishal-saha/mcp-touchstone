@@ -1,0 +1,84 @@
+name: MCP Touchstone
+description: Conformance, robustness and security tests for an MCP server, with results in code scanning.
+author: Bishal Saha
+branding:
+  icon: check-circle
+  color: blue
+
+inputs:
+  command:
+    description: Command that starts a stdio server, e.g. "python server.py". Or use url, or a mcp-touchstone.toml.
+    required: false
+    default: ""
+  url:
+    description: URL of a Streamable HTTP server.
+    required: false
+    default: ""
+  args:
+    description: Extra arguments for `mcp-touchstone run`, e.g. "--suite security --mode sandbox".
+    required: false
+    default: ""
+  fail-on:
+    description: Fail the job when an open finding is at least this severe (default from the config file, else high).
+    required: false
+    default: ""
+  version:
+    description: mcp-touchstone version from PyPI (default the latest).
+    required: false
+    default: ""
+  source:
+    description: "pypi (default) or path: run the copy of mcp-touchstone this action comes from."
+    required: false
+    default: pypi
+  sarif:
+    description: Where to write the SARIF file.
+    required: false
+    default: mcp-touchstone.sarif
+  upload-sarif:
+    description: Upload the SARIF to GitHub code scanning (needs `security-events: write`).
+    required: false
+    default: "true"
+  category:
+    description: Code scanning category, when one repository tests several servers.
+    required: false
+    default: mcp-touchstone
+
+outputs:
+  exit-code:
+    description: "mcp-touchstone's exit code: 0 clean, 1 findings at or above fail-on, 2 could not test."
+    value: ${{ steps.run.outputs.exit-code }}
+  sarif:
+    description: Path of the SARIF file.
+    value: ${{ steps.run.outputs.sarif }}
+
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+    - id: run
+      shell: bash
+      env:
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_ARGS: ${{ inputs.args }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_SOURCE: ${{ inputs.source }}
+        INPUT_SARIF: ${{ inputs.sarif }}
+        ACTION_ROOT: ${{ github.action_path }}/..
+      run: '"$GITHUB_ACTION_PATH/run.sh"'
+
+    - if: ${{ inputs.upload-sarif == 'true' && hashFiles(inputs.sarif) != '' }}
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      with:
+        sarif_file: ${{ inputs.sarif }}
+        category: ${{ inputs.category }}
+
+    - if: ${{ steps.run.outputs.exit-code != '0' }}
+      shell: bash
+      env:
+        CODE: ${{ steps.run.outputs.exit-code }}
+      run: |
+        echo "::error::mcp-touchstone exited with $CODE (1: findings at or above fail-on, 2: the server could not be tested)."
+        exit "$CODE"

@@ -224,3 +224,37 @@ async def test_schm_012_ignores_parameters_with_enum_or_other_types() -> None:
         },
     }
     assert (await outcome("MCP-SCHM-012", [tool(inputSchema=schema)])).status is Status.PASSED
+
+
+# -- p3-s04 ----------------------------------------------------------------------------------------
+
+
+async def test_schm_006_levels() -> None:
+    findings = (
+        await outcome(
+            "MCP-SCHM-006",
+            [
+                tool("a", annotations=None),
+                tool("b", annotations={"title": "B"}),
+                tool("c", annotations={"readOnlyHint": "yes"}),
+                tool("d", annotations={"readOnlyHint": True, "destructiveHint": True}),
+                tool("e", annotations={"readOnlyHint": False, "destructiveHint": True}),
+            ],
+        )
+    ).findings
+    assert [(f.severity, f.message) for f in findings] == [
+        (Severity.MEDIUM, "'c': readOnlyHint must be true or false, got 'yes'"),
+        (Severity.MEDIUM, "'d': marked both read-only and destructive"),
+        (Severity.LOW, "2 tool(s) do not say whether they change data (no readOnlyHint): 'a', 'b'"),
+    ]
+
+
+async def test_schm_007_presence_only_branches_are_fine() -> None:
+    schema = {
+        "type": "object",
+        "properties": {"city": {"type": "string"}, "zip": {"type": "string"}},
+        "oneOf": [{"required": ["city"]}, {"required": ["zip"]}],
+    }
+    assert (await outcome("MCP-SCHM-007", [tool(inputSchema=schema)])).status is Status.PASSED
+    typed = {"type": "object", "anyOf": [{"type": "object", "required": ["x"]}]}
+    assert (await outcome("MCP-SCHM-007", [tool(inputSchema=typed)])).status is Status.FAILED

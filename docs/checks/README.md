@@ -24,6 +24,8 @@ Spec references are relative to https://modelcontextprotocol.io/specification/20
 | [MCP-SCHM-001](MCP-SCHM-001.md) | inputSchema root is type "object" | high | legacy, modern |
 | [MCP-SCHM-002](MCP-SCHM-002.md) | tool schemas are valid JSON Schema | high | legacy, modern |
 | [MCP-SCHM-003](MCP-SCHM-003.md) | tool names use the recommended format | medium | legacy, modern |
+| [MCP-SCHM-006](MCP-SCHM-006.md) | tool annotations are present and coherent | medium | legacy, modern |
+| [MCP-SCHM-007](MCP-SCHM-007.md) | no type constraints inside oneOf/anyOf branches | low | legacy, modern |
 | [MCP-SCHM-008](MCP-SCHM-008.md) | tools and required parameters are described | medium | legacy, modern |
 | [MCP-SCHM-009](MCP-SCHM-009.md) | tool definitions are a reasonable size | low | legacy, modern |
 | [MCP-SCHM-010](MCP-SCHM-010.md) | a manageable number of tools | low | legacy, modern |

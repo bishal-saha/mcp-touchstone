@@ -127,6 +127,15 @@ servers:
   choices_in_description:
     era: modern
     failing: [MCP-SCHM-012]
+  no_annotations:
+    era: modern
+    failing: [MCP-SCHM-006]
+  readonly_destructive:
+    era: modern
+    failing: [MCP-SCHM-006]
+  typed_oneof:
+    era: modern
+    failing: [MCP-SCHM-007]
   silent:
     era: negotiation_error
     failing: []

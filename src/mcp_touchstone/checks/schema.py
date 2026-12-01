@@ -374,3 +374,101 @@ class ChoicesAsEnum(Check):
                         "description; declare them as an enum"
                     )
         return capped(self, problems)
+
+
+HINTS = ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")
+
+
+@register
+class ToolAnnotations(Check):
+    """Tools say whether they change data, and their hints agree with each other.
+
+    ``readOnlyHint`` tells a client that a tool does not modify its environment, so it can run
+    without asking the user; without it a careful client must assume the worst. mcp-touchstone's
+    own safe mode only ever calls tools marked read-only. Missing ``readOnlyHint`` is low. Hints
+    that are not booleans, or a tool that is both read-only and destructive (``destructiveHint`` is
+    meaningful only when ``readOnlyHint`` is false), are medium: clients will misread them.
+    Annotations are untrusted hints; this checks that they are coherent, not that they are true.
+    """
+
+    id = "MCP-SCHM-006"
+    title = "tool annotations are present and coherent"
+    suite = "schema"
+    severity = Severity.MEDIUM
+    spec_ref = "schema ToolAnnotations; server/tools#tool"
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        unmarked: list[str] = []
+        incoherent: list[str] = []
+        for label, tool in tools_of(ctx):
+            annotations = tool.get("annotations")
+            if not isinstance(annotations, dict):
+                unmarked.append(label)
+                continue
+            if "readOnlyHint" not in annotations:
+                unmarked.append(label)
+            for hint in HINTS:
+                if hint in annotations and not isinstance(annotations[hint], bool):
+                    incoherent.append(
+                        f"{label}: {hint} must be true or false, got {annotations[hint]!r}"
+                    )
+            if (
+                annotations.get("readOnlyHint") is True
+                and annotations.get("destructiveHint") is True
+            ):
+                incoherent.append(f"{label}: marked both read-only and destructive")
+        findings = capped(self, incoherent)
+        if unmarked:
+            shown = ", ".join(unmarked[:MAX_LISTED]) + (
+                " ..." if len(unmarked) > MAX_LISTED else ""
+            )
+            findings.append(
+                self.finding(
+                    f"{len(unmarked)} tool(s) do not say whether they change data "
+                    f"(no readOnlyHint): {shown}",
+                    severity=Severity.LOW,
+                )
+            )
+        return findings
+
+
+_PRESENCE_ONLY = {"required", "not", "title", "description", "$comment"}
+
+
+@register
+class TypesOutsideBranches(Check):
+    """Type constraints sit at the schema root, not inside ``oneOf`` / ``anyOf`` branches.
+
+    The 2026-07-28 schema guidance: declare ``properties`` at the root and keep composition
+    branches to presence assertions such as ``required``. A branch that fails because of a type
+    error looks the same as a branch that does not apply, so type constraints inside branches are
+    not enforced for the branch that does not match, and the model gets no clear signal.
+    """
+
+    id = "MCP-SCHM-007"
+    title = "no type constraints inside oneOf/anyOf branches"
+    suite = "schema"
+    severity = Severity.LOW
+    spec_ref = "schema Tool.inputSchema (composition guidance)"
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        problems = []
+        for label, tool in tools_of(ctx):
+            schema = tool.get("inputSchema")
+            if not isinstance(schema, dict):
+                continue
+            for key in ("oneOf", "anyOf"):
+                branches = schema.get(key)
+                if not isinstance(branches, list):
+                    continue
+                typed = [
+                    i
+                    for i, branch in enumerate(branches)
+                    if isinstance(branch, dict) and set(branch) - _PRESENCE_ONLY
+                ]
+                if typed:
+                    problems.append(
+                        f"{label}: {key} branch(es) {typed} carry more than presence "
+                        "rules (move properties and types to the root)"
+                    )
+        return capped(self, problems)

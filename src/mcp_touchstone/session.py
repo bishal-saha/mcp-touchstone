@@ -55,6 +55,7 @@ class Negotiation:
     discover_result: dict[str, Any] | None = None
     initialize_result: dict[str, Any] | None = None
     evidence: list[str] = field(default_factory=list)
+    probed_modern: bool = False  # True when server/discover was tried (not with --profile legacy)
 
 
 class UnsafeCallError(PermissionError):
@@ -212,6 +213,7 @@ async def negotiate(
         if profile == "modern":
             raise NegotiationError("the server does not speak a modern MCP version", evidence)
     legacy = await _initialize(conn, timeout, evidence)
+    legacy.probed_modern = profile != "legacy"
     return Session(conn, legacy, timeout=timeout)
 
 

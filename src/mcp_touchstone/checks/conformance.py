@@ -570,3 +570,62 @@ class MissingPrompt(Check):
                 )
             ]
         return [self.finding(f"an unknown prompt gave error {code}, expected -32602")]
+
+
+@register
+class InitializeResult(Check):
+    """The ``initialize`` result names the version, the capabilities and the server.
+
+    For 2025-11-25 and earlier, ``initialize`` opens the session. Its result MUST carry the
+    ``protocolVersion`` the server chose, its ``capabilities`` and ``serverInfo`` with a ``name``
+    and a ``version``. Clients decide what to call, and show users what they connected to, from
+    this result.
+    """
+
+    id = "MCP-CONF-005"
+    title = "initialize result is complete"
+    suite = "conformance"
+    severity = Severity.HIGH
+    spec_ref = "2025-11-25 basic/lifecycle#initialization; schema InitializeResult"
+    eras = frozenset({Era.LEGACY})
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        result = ctx.session.negotiation.initialize_result or {}
+        findings: list[Finding] = []
+        if not _text(result.get("protocolVersion")):
+            findings.append(self.finding("protocolVersion must be a non-empty string"))
+        if not isinstance(result.get("capabilities"), dict):
+            findings.append(self.finding("capabilities must be an object"))
+        info = result.get("serverInfo")
+        if not isinstance(info, dict):
+            findings.append(self.finding("serverInfo is missing"))
+        else:
+            for key in ("name", "version"):
+                if not _text(info.get(key)):
+                    findings.append(self.finding(f"serverInfo.{key} must be a non-empty string"))
+        return findings
+
+
+@register
+class PingAnswered(Check):
+    """``ping`` is answered with an empty result.
+
+    In 2025-11-25 and earlier, either side may send ``ping`` to check the other is alive, and the
+    receiver MUST answer promptly with an empty result. Clients and gateways use it as a health
+    check; a server that errors on ping looks dead. (2026-07-28 removed ``ping``.)
+    """
+
+    id = "MCP-CONF-006"
+    title = "ping is answered with an empty result"
+    suite = "conformance"
+    severity = Severity.HIGH
+    spec_ref = "2025-11-25 basic/utilities/ping"
+    eras = frozenset({Era.LEGACY})
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        reply = await ctx.session.probe("ping")
+        if error_of(reply) is not None:
+            return [self.finding(f"ping gave error {code_of(reply)}", evidence=reply.raw[:300])]
+        if not isinstance(reply.result, dict) or {k for k in reply.result if k != "_meta"}:
+            return [self.finding("ping must return an empty object", evidence=reply.raw[:300])]
+        return []

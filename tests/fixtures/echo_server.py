@@ -106,6 +106,8 @@ def handle(msg: dict[str, Any], args: argparse.Namespace) -> None:
                 "serverInfo": {"name": "echo", "version": "1"},
             },
         )
+    elif method == "ping":
+        reply(msg_id, {})
     elif method == "tools/list":
         if "cursor" in (msg.get("params") or {}):
             error(msg_id, -32602, "Invalid cursor")

@@ -1,13 +1,14 @@
 # What mcp-touchstone must report for each proving-ground server, exactly.
 # era: the era it must detect, or `negotiation_error` when it must give up (exit code 2).
-# failing: the exact set of check ids that must fail. A missing or an extra failure is a bug.
+# failing: the exact set of check ids that must fail (info findings included). A missing or an
+# extra failure is a bug.
 servers:
   modern_minimal:
     era: modern
     failing: []
   legacy_minimal:
     era: legacy
-    failing: []
+    failing: [MCP-DEPR-001]  # info only: it speaks only the legacy protocol
   noisy_stdout:
     era: modern
     failing: [MCP-TRAN-001]
@@ -47,6 +48,15 @@ servers:
   unknown_prompt_ok:
     era: modern
     failing: [MCP-CONF-014]
+  legacy_bad_init:
+    era: legacy
+    failing: [MCP-CONF-005, MCP-DEPR-001]
+  legacy_no_ping:
+    era: legacy
+    failing: [MCP-CONF-006, MCP-DEPR-001]
+  logging_capability:
+    era: modern
+    failing: [MCP-DEPR-002]
   silent:
     era: negotiation_error
     failing: []

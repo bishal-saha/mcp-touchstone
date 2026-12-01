@@ -41,6 +41,7 @@ class Reply:
     elapsed: float = 0.0
     http_status: int | None = None
     http_headers: dict[str, str] | None = None
+    size: int = 0  # length of the reply as received, before ``raw`` was clipped
 
     @property
     def ok(self) -> bool:

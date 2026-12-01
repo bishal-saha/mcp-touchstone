@@ -186,7 +186,7 @@ class HttpConnection:
                 ) as response:
                     if self.track_sessions and (session := response.headers.get(SESSION_HEADER)):
                         self.session_id = session
-                    final, notifications, raw = await self._read(response, request_id, method)
+                    final, notifications, raw, size = await self._read(response, request_id, method)
         except (TimeoutError, httpx.TimeoutException):
             raise RequestTimeout(f"{method}: no reply within {timeout:g} s") from None
         except httpx.HTTPError as exc:
@@ -198,6 +198,7 @@ class HttpConnection:
             result=body.get("result"),
             error=body.get("error"),
             raw=raw,
+            size=size,
             notifications=notifications,
             elapsed=time.monotonic() - start,
             http_status=response.status_code,
@@ -206,7 +207,7 @@ class HttpConnection:
 
     async def _read(
         self, response: httpx.Response, request_id: int, method: str
-    ) -> tuple[Incoming | None, list[Incoming], str]:
+    ) -> tuple[Incoming | None, list[Incoming], str, int]:
         """Read the body up to the size limit; for SSE, stop at the final message."""
         content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
         sse = SseDecoder() if content_type == "text/event-stream" else None
@@ -252,7 +253,7 @@ class HttpConnection:
         elif final is None:
             for payload in sse.finish():
                 handle(payload)
-        return final, notifications, clip(text)
+        return final, notifications, clip(text), size
 
     async def http_get(self, *, timeout: float = 10.0) -> int:
         """Send a bare GET to the MCP endpoint and return the status (2026-07-28 expects 405)."""

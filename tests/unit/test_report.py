@@ -74,7 +74,7 @@ def test_terminal_output_has_the_essentials() -> None:
         "bad thing",
         "evidence line",
         "server/discover x1",
-        "no tools were called",
+        "Tools called: none",
         "1 passed, 1 failed",
     ]:
         assert expected in text, expected

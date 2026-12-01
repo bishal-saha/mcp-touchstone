@@ -21,6 +21,7 @@ from mcp_touchstone.docs import write_docs
 from mcp_touchstone.official import OFFICIAL_PACKAGE
 from mcp_touchstone.report import OfficialOptions, RunFailed, Target, run_target
 from mcp_touchstone.report.terminal import render_terminal, safe_text
+from mcp_touchstone.session import ToolPolicy
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -86,6 +87,13 @@ def run(
     official_package: Annotated[
         str, typer.Option(help="npm package (and version) of the official suite.")
     ] = OFFICIAL_PACKAGE,
+    allow_tool: Annotated[
+        list[str] | None,
+        typer.Option(
+            help="Also allow calling this tool in safe mode (repeatable). Safe mode "
+            "otherwise calls only tools marked readOnlyHint."
+        ),
+    ] = None,
     suite: Annotated[
         list[str] | None,
         typer.Option(
@@ -117,11 +125,17 @@ def run(
     except ValueError as exc:
         console.print(str(exc))
         raise typer.Exit(2) from None
+    policy = ToolPolicy(allow=frozenset(allow_tool or ()), owner=i_own_this_server)
     target = Target(command=list(command)) if command else Target(url=url)
     try:
         report = anyio.run(
             lambda: run_target(
-                target, profile=profile.value, timeout=timeout, official=official, suites=suite
+                target,
+                profile=profile.value,
+                timeout=timeout,
+                official=official,
+                suites=suite,
+                policy=policy,
             )
         )
     except RunFailed as exc:

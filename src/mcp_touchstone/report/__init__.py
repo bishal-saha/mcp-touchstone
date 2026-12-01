@@ -24,7 +24,7 @@ from mcp_touchstone.checks import (
 from mcp_touchstone.inventory import Inventory, collect_inventory
 from mcp_touchstone.official import OFFICIAL_PACKAGE, OFFICIAL_TIMEOUT, run_official
 from mcp_touchstone.protocol import LATEST_LEGACY, LATEST_MODERN, Era
-from mcp_touchstone.session import Negotiation, NegotiationError, Profile, negotiate
+from mcp_touchstone.session import Negotiation, NegotiationError, Profile, ToolPolicy, negotiate
 from mcp_touchstone.transport import Connection, TransportError
 from mcp_touchstone.transport.http import HttpConnection
 from mcp_touchstone.transport.stdio import StdioConnection
@@ -56,6 +56,7 @@ class Report:
     calls: dict[str, int]
     stderr_tail: str = ""
     official_ran: bool = False
+    tool_calls: dict[str, int] = field(default_factory=dict)  # tool name -> inputs sent
 
     def findings(self) -> list[Finding]:
         return [finding for outcome in self.outcomes for finding in outcome.findings]
@@ -96,6 +97,7 @@ async def run_target(
     timeout: float = 10.0,
     official: OfficialOptions | None = None,
     suites: list[str] | None = None,
+    policy: ToolPolicy | None = None,
 ) -> Report:
     selected = select_checks(suites)  # raises ValueError before anything starts
     conn: Connection
@@ -112,8 +114,11 @@ async def run_target(
         except TransportError as exc:
             raise RunFailed(str(exc), [], _stderr(conn)) from exc
         inventory = await collect_inventory(session, timeout=timeout)
+        policy = policy or ToolPolicy()
+        session.allowed_tools = policy.allowed(inventory.tools, conn.kind)
         ctx = Context(session=session, inventory=inventory)
-        outcomes = await run_checks(ctx, selected)
+        outcomes = await run_checks(ctx, [c for c in selected if not c.late])
+        outcomes += await run_checks(ctx, [c for c in selected if c.late])
     # The connection is closed now; some checks look at how the server shut down.
     outcomes += await run_checks(ctx, selected, after_close=True)
     if official is not None and target.url is not None:
@@ -132,6 +137,7 @@ async def run_target(
         inventory=inventory,
         outcomes=outcomes,
         calls=dict(conn.calls),
+        tool_calls=dict(session.tool_calls),
         stderr_tail=_stderr(conn),
         official_ran=official is not None and target.url is not None,
     )

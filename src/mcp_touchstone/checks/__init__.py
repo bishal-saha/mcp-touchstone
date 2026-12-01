@@ -89,6 +89,9 @@ class Check(ABC):
     transports: ClassVar[frozenset[str]] = ALL_TRANSPORTS
     # True: runs after the connection is closed (e.g. to see how the server shut down).
     after_close: ClassVar[bool] = False
+    # True: calls tools or stresses the server, so it runs after every other check: a crash it
+    # causes cannot hide the other results.
+    late: ClassVar[bool] = False
 
     @abstractmethod
     async def run(self, ctx: Context) -> list[Finding]:

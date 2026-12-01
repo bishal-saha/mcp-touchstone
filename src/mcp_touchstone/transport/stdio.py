@@ -218,6 +218,7 @@ class StdioConnection:
             result=payload.get("result"),
             error=payload.get("error"),
             raw=clip(message.raw),
+            size=len(message.raw),
             notifications=self.notifications[mark:],
             elapsed=time.monotonic() - start,
         )

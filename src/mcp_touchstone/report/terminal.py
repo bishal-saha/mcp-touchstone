@@ -27,7 +27,6 @@ _STYLE = {
     Status.SKIPPED: "dim",
     Status.ERROR: "yellow",
 }
-_TOOL_METHODS = ("tools/call",)
 
 
 def safe_text(value: object) -> str:
@@ -73,7 +72,7 @@ def render_terminal(report: Report, console: Console) -> None:
             console.print(Text(f"  \u2022 {safe_text(note)}"))
 
     _render_outcomes(console, report.outcomes)
-    _render_calls(console, report.calls, official_ran=report.official_ran)
+    _render_calls(console, report.calls, report.tool_calls, official_ran=report.official_ran)
     _render_summary(console, report)
 
 
@@ -115,13 +114,28 @@ def _render_outcomes(console: Console, outcomes: list[Outcome]) -> None:
                     console.print(Text(f"          │ {evidence}", style="dim"))
 
 
-def _render_calls(console: Console, calls: dict[str, int], *, official_ran: bool = False) -> None:
+def _render_calls(
+    console: Console,
+    calls: dict[str, int],
+    tool_calls: dict[str, int],
+    *,
+    official_ran: bool = False,
+) -> None:
     made = ", ".join(f"{method} x{count}" for method, count in sorted(calls.items()))
     line = Text("\nCalls made by mcp-touchstone: ", style="bold")
     line.append(made or "none")
-    if not any(method in calls for method in _TOOL_METHODS):
-        line.append("  (no tools were called)", style="dim")
     console.print(line)
+    tools = Text("Tools called: ", style="bold")
+    if tool_calls:
+        tools.append(
+            ", ".join(
+                f"{safe_text(name)} with {count} input{'s' if count != 1 else ''}"
+                for name, count in sorted(tool_calls.items())
+            )
+        )
+    else:
+        tools.append("none", style="dim")
+    console.print(tools)
     if official_ran:
         console.print(
             Text(

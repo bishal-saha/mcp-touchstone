@@ -17,6 +17,7 @@ the era was chosen.
 from __future__ import annotations
 
 import base64
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -66,6 +67,40 @@ class UnsafeCallError(PermissionError):
 # Methods that can make a server act, not just describe itself. Phase 1 never sends them; later
 # phases allow them only for read-only tools or inside the sandbox (design §5.3).
 UNSAFE_METHODS = frozenset({"tools/call"})
+
+
+Mode = Literal["safe", "sandbox"]
+
+
+@dataclass(frozen=True)
+class ToolPolicy:
+    """Which tools mcp-touchstone may call (design §5.3).
+
+    * ``safe`` (default): tools that say ``readOnlyHint: true``, plus the ones named with
+      ``--allow-tool``. ``readOnlyHint`` is the server's own claim, so this protects against
+      honest mistakes, not against a lying server: use ``sandbox`` for servers you do not trust.
+    * ``sandbox``: every tool, but only for a stdio server running inside the Docker sandbox.
+    * ``owner`` (``--i-own-this-server``): every tool of an HTTP server you own.
+    """
+
+    mode: Mode = "safe"
+    allow: frozenset[str] = frozenset()
+    owner: bool = False
+
+    def allowed(self, tools: list[dict[str, Any]], transport: str) -> frozenset[str]:
+        names = {t["name"] for t in tools if isinstance(t.get("name"), str)}
+        if (self.mode == "sandbox" and transport == "stdio") or (
+            self.owner and transport == "http"
+        ):
+            return frozenset(names)
+        read_only = {
+            t["name"]
+            for t in tools
+            if isinstance(t.get("name"), str)
+            and isinstance(t.get("annotations"), dict)
+            and t["annotations"].get("readOnlyHint") is True
+        }
+        return frozenset(read_only | (self.allow & names))
 
 
 class NegotiationError(Exception):
@@ -123,6 +158,8 @@ class Session:
         self.timeout = timeout
         self.allow_unsafe = allow_unsafe
         self.history: list[Exchange] = []
+        self.allowed_tools: frozenset[str] = frozenset()  # set from the ToolPolicy after listing
+        self.tool_calls: Counter[str] = Counter()  # tool name -> inputs sent
 
     @property
     def era(self) -> Era:
@@ -132,7 +169,7 @@ class Session:
         self, method: str, params: dict[str, Any] | None = None, *, timeout: float | None = None
     ) -> Reply:
         """Send a request the way the agreed era expects it."""
-        self._refuse_unsafe(method)
+        self._refuse_unsafe(method, params)
         params, headers = self._prepare(method, params, self.negotiation.version)
         return await self._send(method, params, headers, timeout, probe=False)
 
@@ -152,7 +189,7 @@ class Session:
         replaces ``_meta`` entirely (``None`` sends none); ``headers`` replace the computed HTTP
         headers. Unsafe methods are refused exactly as in ``call``.
         """
-        self._refuse_unsafe(method)
+        self._refuse_unsafe(method, params)
         prepared, computed = self._prepare(method, params, version or self.negotiation.version)
         if meta is not _DEFAULT:
             prepared = {k: v for k, v in (prepared or {}).items() if k != "_meta"}
@@ -163,9 +200,12 @@ class Session:
             method, prepared, headers if headers is not None else computed, timeout, probe=True
         )
 
-    def _refuse_unsafe(self, method: str) -> None:
-        if method in UNSAFE_METHODS and not self.allow_unsafe:
-            raise UnsafeCallError(f"{method} is not allowed in safe mode")
+    def _refuse_unsafe(self, method: str, params: dict[str, Any] | None = None) -> None:
+        if method not in UNSAFE_METHODS or self.allow_unsafe:
+            return
+        name = (params or {}).get("name")
+        if not isinstance(name, str) or name not in self.allowed_tools:
+            raise UnsafeCallError(f"{method} {name!r} is not allowed by the tool policy")
 
     def _prepare(
         self, method: str, params: dict[str, Any] | None, version: str
@@ -189,6 +229,7 @@ class Session:
         *,
         probe: bool,
     ) -> Reply:
+        self._count_tool_call(method, params)
         try:
             reply = await self.conn.request(
                 method, params, timeout=timeout or self.timeout, headers=headers or None
@@ -198,6 +239,11 @@ class Session:
             raise
         self.history.append(Exchange(method, params, reply, None, probe))
         return reply
+
+    def _count_tool_call(self, method: str, params: dict[str, Any] | None) -> None:
+        name = (params or {}).get("name")
+        if method in UNSAFE_METHODS and isinstance(name, str):
+            self.tool_calls[name] += 1
 
     async def aclose(self) -> None:
         await self.conn.aclose()

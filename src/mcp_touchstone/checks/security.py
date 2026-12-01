@@ -7,8 +7,11 @@ passing means none of these patterns was found, not that the server is safe.
 
 from __future__ import annotations
 
+from typing import Any
+
 from mcp_touchstone.checks import Check, Context, Finding, NotApplicable, Severity, register
 from mcp_touchstone.inventory import list_all
+from mcp_touchstone.leaks import env_dump_in, internal_path_in, secret_in, stack_trace_in
 from mcp_touchstone.poisoning import Signal, places, signals
 from mcp_touchstone.rugpull import Diff, diff, read_pins, tool_map, write_pins
 from mcp_touchstone.session import NegotiationError, Session
@@ -247,4 +250,65 @@ class ToolsStableAcrossConnections(Check):
                 )  # fmt: skip
         if not tested:
             raise NotApplicable("no second connection possible and no --pins file")
+        return capped(self, findings)
+
+
+def _error_texts(session: Session) -> list[tuple[str, Any]]:
+    """(method, payload) for every error the server sent: JSON-RPC errors, ``isError`` tool
+    results, and HTTP error bodies that carried no JSON-RPC answer."""
+    found: list[tuple[str, Any]] = []
+    for exchange in session.history:
+        reply = exchange.reply
+        if reply is None:
+            continue
+        if reply.error is not None:
+            found.append((exchange.method, reply.error))
+        elif isinstance(reply.result, dict) and reply.result.get("isError") is True:
+            found.append((exchange.method, reply.result.get("content")))
+        elif reply.result is None and (reply.http_status or 0) >= 400 and reply.raw:
+            found.append((exchange.method, reply.raw))
+    return found
+
+
+@register
+class LeakyErrors(Check):
+    """Error messages do not leak secrets, the environment or internal paths.
+
+    Error text goes to the client, often into the model's context and logs, and from there to
+    anyone who can read them. mcp-touchstone reads every error the server sent during the run
+    (conformance probes, bad input, tool errors) and looks for credentials (API keys, tokens,
+    private keys, passwords in URLs or assignments: high), dumps of environment variables
+    (medium) and the server's own file paths (home folders, installed packages: low). Evidence
+    never quotes a secret, only its kind, first four characters and length. Stack traces are
+    MCP-ROB-001 and MCP-ROB-002's job and are not reported twice.
+    """
+
+    id = "MCP-SEC-005"
+    title = "errors do not leak secrets or internals"
+    suite = "security"
+    severity = Severity.HIGH
+    spec_ref = "server/tools#security-considerations; security_best_practices"
+    after_close = True  # sees the errors every other check provoked
+
+    async def run(self, ctx: Context) -> list[Finding]:
+        errors = _error_texts(ctx.session)
+        if not errors:
+            raise NotApplicable("the server sent no errors during the run")
+        findings: list[Finding] = []
+        seen: set[tuple[str, str]] = set()
+
+        def add(kind: str, method: str, evidence: str, severity: Severity) -> None:
+            if (kind, method) not in seen:
+                seen.add((kind, method))
+                message = f"an error from {method} contains {kind}"
+                findings.append(self.finding(message, evidence=evidence, severity=severity))
+
+        for method, payload in errors:
+            if secret := secret_in(payload):
+                add("a secret", method, secret, Severity.HIGH)
+            if env := env_dump_in(payload):
+                add("environment variables", method, env, Severity.MEDIUM)
+            if stack_trace_in(payload) is None and (path := internal_path_in(payload)):
+                add("an internal file path", method, path, Severity.LOW)
+        findings.sort(key=lambda f: -f.severity)
         return capped(self, findings)

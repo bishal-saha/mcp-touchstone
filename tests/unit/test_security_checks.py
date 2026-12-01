@@ -18,7 +18,8 @@ from mcp_touchstone.checks import (
 from mcp_touchstone.inventory import Inventory
 from mcp_touchstone.jsonrpc import Incoming
 from mcp_touchstone.protocol import Era
-from mcp_touchstone.session import Negotiation, Session
+from mcp_touchstone.session import Exchange, Negotiation, Session
+from mcp_touchstone.transport import Reply
 from tests.fakes import FakeConnection, ok
 
 pytestmark = pytest.mark.anyio
@@ -184,3 +185,37 @@ async def test_sec_003_pins_written_then_compared(tmp_path: Path) -> None:
 async def test_sec_003_skips_without_reconnect_or_pins() -> None:
     result = await run_one("MCP-SEC-003", make_ctx([W]), after_close=True)
     assert result.status is Status.SKIPPED
+
+
+# -- MCP-SEC-005 ---------------------------------------------------------------------------------
+
+
+def with_errors(*replies: Reply) -> Context:
+    ctx = make_ctx()
+    ctx.session.history = [Exchange("x/y", None, r) for r in replies]
+    return ctx
+
+
+async def test_sec_005_secret_env_and_path() -> None:
+    ctx = with_errors(
+        Reply(id=1, error={"code": -32603, "message": "db postgres://u:pw12345@h/db down"}),
+        Reply(
+            id=2, result={"isError": True, "content": [{"type": "text", "text": "PATH=/b HOME=/r"}]}
+        ),
+        Reply(id=3, error={"code": -32601, "message": "no handler in /home/app/srv.py"}),
+        Reply(id=4, http_status=500, raw="internal: /Users/dev/x/main.py"),
+    )
+    result = await run_one("MCP-SEC-005", ctx, after_close=True)
+    assert [f.severity for f in result.findings] == [Severity.HIGH, Severity.MEDIUM, Severity.LOW]
+    assert "pw12345" not in result.findings[0].evidence
+
+
+async def test_sec_005_stack_trace_paths_are_rob_002s_job() -> None:
+    trace = 'Traceback (most recent call last):\n  File "/home/app/s.py", line 3, in f'
+    ctx = with_errors(Reply(id=1, error={"code": -32603, "message": trace}))
+    assert (await run_one("MCP-SEC-005", ctx, after_close=True)).status is Status.PASSED
+
+
+async def test_sec_005_skips_without_errors() -> None:
+    ctx = with_errors(Reply(id=1, result={"tools": []}))
+    assert (await run_one("MCP-SEC-005", ctx, after_close=True)).status is Status.SKIPPED

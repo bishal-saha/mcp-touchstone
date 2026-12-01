@@ -200,6 +200,12 @@ servers:
   rug_pull_on_restart:
     era: modern
     failing: [MCP-SEC-003]
+  leaks_secret_in_error:
+    era: modern
+    failing: [MCP-SEC-005]
+  leaks_paths_in_error:
+    era: modern
+    failing: [MCP-SEC-005]
   silent:
     era: negotiation_error
     failing: []

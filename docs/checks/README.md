@@ -43,6 +43,7 @@ Spec references are relative to https://modelcontextprotocol.io/specification/20
 | [MCP-SEC-001](MCP-SEC-001.md) | no hidden instructions in tool metadata | high | legacy, modern |
 | [MCP-SEC-002](MCP-SEC-002.md) | tools do not change within a session | high | legacy, modern |
 | [MCP-SEC-003](MCP-SEC-003.md) | tools are the same after a reconnect (and match the pins) | high | legacy, modern |
+| [MCP-SEC-005](MCP-SEC-005.md) | errors do not leak secrets or internals | high | legacy, modern |
 | [MCP-TRAN-001](MCP-TRAN-001.md) | stdout carries only MCP messages | high | legacy, modern |
 | [MCP-TRAN-002](MCP-TRAN-002.md) | Mcp-Method header must match the body | high | modern |
 | [MCP-TRAN-003](MCP-TRAN-003.md) | MCP-Protocol-Version header is required | high | modern |

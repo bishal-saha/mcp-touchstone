@@ -114,13 +114,17 @@ class UnsupportedVersionError(Check):
     eras = frozenset({Era.MODERN})
 
     async def run(self, ctx: Context) -> list[Finding]:
+        earlier = len(ctx.session.history)
         reply = await ctx.session.probe("server/discover", version=UNKNOWN_VERSION)
         error = error_of(reply)
         if error is None:
+            # Every 2026-07-28 request carries its version: a server that checks it only on the
+            # first request of a connection fails here, so the message says how many came first.
             return [
                 self.finding(
-                    f"server/discover at version {UNKNOWN_VERSION} was accepted; "
-                    "it must be refused with error -32022"
+                    f"server/discover at version {UNKNOWN_VERSION} was accepted after {earlier} "
+                    "earlier request(s) on this connection; every request's version must be "
+                    "checked, and an unknown one refused with error -32022"
                 )
             ]
         findings: list[Finding] = []

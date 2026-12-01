@@ -385,6 +385,7 @@ class LeakyErrors(Check):
 
 
 CANARY_TIMEOUT = 10.0
+MAX_TIMEOUTS = 3
 MAX_PARAMS = 5
 
 
@@ -432,7 +433,9 @@ class InjectionCanaries(Check):
         echoes: set[int] = set()
         next_number = 1
         stopped = ""
+        timeouts = 0
         for name, param, base in targets:
+            timeouts = 0
             for payload in canaries.payloads(next_number, ssrf=ssrf):
                 if len(sent) >= ctx.fuzz_budget:
                     break
@@ -445,10 +448,14 @@ class InjectionCanaries(Check):
                         timeout=min(ctx.session.timeout, CANARY_TIMEOUT),
                     )
                 except RequestTimeout:
+                    timeouts += 1
+                    if timeouts >= MAX_TIMEOUTS:  # a slow or hung tool: skip to the next one
+                        break
                     continue
                 except TransportError as exc:
                     stopped = f"the server stopped answering ({exc})"
                     break
+                timeouts = 0
                 text = json.dumps([reply.result, reply.error], ensure_ascii=False)
                 if canaries.echoed(payload, text, token):
                     echoes.add(payload.number)

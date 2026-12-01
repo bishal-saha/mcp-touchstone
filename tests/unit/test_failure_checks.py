@@ -52,3 +52,50 @@ async def test_cancellation_needs_a_callable_tool() -> None:
     context.session.conn.kind = "stdio"
     [outcome] = await run_checks(context, [CancellationHonoured])
     assert outcome.status is Status.SKIPPED
+
+
+# p7-s04 (from the ecosystem scan): a slow tool is not a hung tool.
+async def test_rob_002_slow_valid_input_is_low_and_input_specific_hang_is_high() -> None:
+    from mcp_touchstone.checks import REGISTRY, Context, Severity, all_checks, run_checks
+    from mcp_touchstone.inventory import Inventory
+    from mcp_touchstone.protocol import Era
+    from mcp_touchstone.session import Negotiation, Session
+    from mcp_touchstone.transport import RequestTimeout
+    from tests.fakes import FakeConnection, ok
+
+    all_checks()
+    tool = {
+        "name": "t",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"s": {"type": "string"}},
+            "required": ["s"],
+        },
+    }
+
+    def session_for(answer: object) -> Context:
+        conn = FakeConnection({"tools/call": answer, "tools/list": ok({"tools": [tool]})})
+        n = Negotiation(era=Era.MODERN, version="2026-07-28", capabilities={"tools": {}})
+        session = Session(conn, n, timeout=5)
+        session.allowed_tools = frozenset({"t"})
+        return Context(session=session, inventory=Inventory(tools=[tool]))
+
+    slow = session_for(RequestTimeout("slow"))
+    (result,) = await run_checks(slow, [REGISTRY["MCP-ROB-002"]], after_close=False)
+    assert [f.severity for f in result.findings] == [Severity.LOW]
+    assert "a slow tool?" in result.findings[0].message
+
+    def picky(params: dict | None) -> object:  # answers everything but odd Unicode
+        args = (params or {}).get("arguments")
+        if isinstance(args, dict) and "\ud800" in str(args.get("s", "")):
+            return RequestTimeout("never answered")
+        return ok({"content": [], "isError": True})
+
+    hung = session_for(picky)
+    (result,) = await run_checks(hung, [REGISTRY["MCP-ROB-002"]], after_close=False)
+    assert any(
+        f.severity is Severity.HIGH
+        and "odd Unicode" in f.message
+        and "answered other input" in f.message
+        for f in result.findings
+    )

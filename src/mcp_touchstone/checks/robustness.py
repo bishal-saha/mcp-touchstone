@@ -163,6 +163,7 @@ class InputFuzzing(Check):
         hangs = 0
         for tool in tools:
             name = tool["name"]
+            answered = False  # has this tool answered any input yet?
             for case in mutations(tool.get("inputSchema"))[:per_tool]:
                 if sent >= ctx.fuzz_budget:
                     break  # a hard cap: in sandbox or owner mode every call may have effects
@@ -175,9 +176,27 @@ class InputFuzzing(Check):
                         timeout=min(session.timeout, FUZZ_TIMEOUT),
                     )
                 except RequestTimeout:
+                    wait = min(session.timeout, FUZZ_TIMEOUT)
+                    alive = await still_alive(session) is None
+                    if alive and not answered and not case.invalid:
+                        # Valid input, never answered yet, server fine otherwise: most likely a
+                        # tool that is slow by design. Every case would wait as long: skip it.
+                        findings.append(
+                            self.finding(
+                                f"tool {name!r}: valid input got no answer within {wait:g} s, "
+                                "while the server still answers other requests (a slow tool?)",
+                                severity=Severity.LOW,
+                            )
+                        )
+                        break
                     hangs += 1
+                    detail = (
+                        "hung on this input; the same tool answered other input"
+                        if alive
+                        else "hung, and the server stopped answering"
+                    )
                     findings.append(
-                        self.finding(f"{where}: no answer (hung)", severity=Severity.HIGH)
+                        self.finding(f"{where}: no answer ({detail})", severity=Severity.HIGH)
                     )
                     if hangs >= MAX_HANGS:
                         return [
@@ -194,6 +213,7 @@ class InputFuzzing(Check):
                             f"{where}: the server crashed ({exc})", severity=Severity.HIGH
                         ),
                     ]
+                answered = True
                 # For valid input the result is the tool's own output (a log reader may return a
                 # trace on purpose): only a protocol error is scanned then.
                 scanned = [reply.error, reply.result] if case.invalid else [reply.error]

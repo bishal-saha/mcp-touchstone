@@ -14,6 +14,21 @@ servers:
   bad_discover:
     era: modern
     failing: [MCP-CONF-001]
+  no_result_type:
+    era: modern
+    failing: [MCP-CONF-003]
+  bad_cache_hints:
+    era: modern
+    failing: [MCP-CONF-004]
+  accepts_any_version:
+    era: modern
+    failing: [MCP-CONF-002]
+  shuffled_tools:
+    era: modern
+    failing: [MCP-CONF-011]
+  reserved_error_code:
+    era: modern
+    failing: [MCP-CONF-002, MCP-CONF-015]
   silent:
     era: negotiation_error
     failing: []

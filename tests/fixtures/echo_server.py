@@ -70,6 +70,22 @@ def handle(msg: dict[str, Any], args: argparse.Namespace) -> None:
         if args.legacy:
             error(msg_id, -32601, "Method not found")
             return
+        requested = ((msg.get("params") or {}).get("_meta") or {}).get(
+            "io.modelcontextprotocol/protocolVersion"
+        )
+        if requested != MODERN:
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "error": {
+                        "code": -32022,
+                        "message": "Unsupported protocol version",
+                        "data": {"supported": [MODERN], "requested": requested},
+                    },
+                }
+            )
+            return
         reply(
             msg_id,
             {

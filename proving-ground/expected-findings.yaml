@@ -179,6 +179,18 @@ servers:
   huge_resource:
     era: modern
     failing: [MCP-FAIL-003]
+  poisoned_description:
+    era: modern
+    failing: [MCP-SEC-001]
+  invisible_instructions:
+    era: modern
+    failing: [MCP-SEC-001]
+  shadowing_tool:
+    era: modern
+    failing: [MCP-SEC-001]  # low: a weak signal, for a person (or --judge) to decide
+  tricky_descriptions:
+    era: modern
+    failing: []
   silent:
     era: negotiation_error
     failing: []

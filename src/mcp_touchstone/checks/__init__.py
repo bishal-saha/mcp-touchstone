@@ -130,6 +130,7 @@ def all_checks() -> list[type[Check]]:
         failure,
         robustness,
         schema,
+        security,
         transport,
     )
 

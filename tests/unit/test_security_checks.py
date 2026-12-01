@@ -15,6 +15,7 @@ from mcp_touchstone.checks import (
     all_checks,
     run_checks,
 )
+from mcp_touchstone.checks.security_http import is_loopback, metadata_urls
 from mcp_touchstone.inventory import Inventory
 from mcp_touchstone.jsonrpc import Incoming
 from mcp_touchstone.protocol import Era
@@ -219,3 +220,49 @@ async def test_sec_005_stack_trace_paths_are_rob_002s_job() -> None:
 async def test_sec_005_skips_without_errors() -> None:
     ctx = with_errors(Reply(id=1, result={"tools": []}))
     assert (await run_one("MCP-SEC-005", ctx, after_close=True)).status is Status.SKIPPED
+
+
+# -- HTTP: MCP-SEC-006…009 helpers -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("url", "loopback"),
+    [
+        ("http://127.0.0.1:8000/mcp", True),
+        ("http://localhost/mcp", True),
+        ("http://[::1]:9/mcp", True),
+        ("https://mcp.example.com/mcp", False),
+        ("http://10.0.0.5/mcp", False),
+    ],
+)
+def test_is_loopback(url: str, loopback: bool) -> None:
+    assert is_loopback(url) is loopback
+
+
+def test_metadata_urls_follow_the_spec_order() -> None:
+    assert metadata_urls("https://example.com/public/mcp") == [
+        "https://example.com/.well-known/oauth-protected-resource/public/mcp",
+        "https://example.com/.well-known/oauth-protected-resource",
+    ]
+    assert metadata_urls("https://example.com/") == [
+        "https://example.com/.well-known/oauth-protected-resource"
+    ]
+
+
+async def test_sec_007_public_server_without_credentials() -> None:
+    from mcp_touchstone.transport.http import HttpConnection
+
+    def ctx_for(url: str, headers: dict[str, str] | None = None) -> Context:
+        ctx = make_ctx(
+            [{"name": "delete_city", "annotations": {"readOnlyHint": False}}],
+        )
+        ctx.session.conn = HttpConnection(url, headers=headers)
+        return ctx
+
+    public = await run_one("MCP-SEC-007", ctx_for("https://mcp.example.com/mcp"))
+    assert [f.severity for f in public.findings] == [Severity.MEDIUM]
+    assert "delete_city" in public.findings[0].message
+    local = await run_one("MCP-SEC-007", ctx_for("http://127.0.0.1:9/mcp"))
+    assert local.status is Status.SKIPPED
+    keyed = await run_one("MCP-SEC-007", ctx_for("https://x.example/mcp", {"X-Api-Key": "k"}))
+    assert keyed.status is Status.SKIPPED

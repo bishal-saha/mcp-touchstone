@@ -135,6 +135,7 @@ def all_checks() -> list[type[Check]]:
         robustness,
         schema,
         security,
+        security_http,
         transport,
     )
 

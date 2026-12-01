@@ -15,10 +15,11 @@ arrives, even if the server leaves the stream open.
 
 from __future__ import annotations
 
+import json
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping
-from dataclasses import replace
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass, replace
 from types import TracebackType
 from typing import Any, Literal, Self
 
@@ -88,6 +89,26 @@ def parse_sse(text: str) -> list[str]:
     """Return the ``data`` payload of every event in a complete SSE body."""
     decoder = SseDecoder()
     return decoder.feed(text) + decoder.finish()
+
+
+@dataclass(frozen=True)
+class HttpResult:
+    """A raw HTTP answer to a security probe (headers keyed in lower case by httpx)."""
+
+    status: int
+    headers: dict[str, str]
+    body: str
+
+    def json_result(self) -> bool:
+        """True if the body is a JSON-RPC success, i.e. the request was carried out."""
+        for payload in parse_sse(self.body) if "data:" in self.body else [self.body]:
+            try:
+                message = json.loads(payload)
+            except ValueError:
+                continue
+            if isinstance(message, dict) and "result" in message:
+                return True
+        return False
 
 
 class HttpConnection:
@@ -326,6 +347,55 @@ class HttpConnection:
         except httpx.HTTPError as exc:
             raise TransportError(f"raw POST: {exc.__class__.__name__}: {exc}") from exc
         return response.status_code, response.text[:RAW_LIMIT]
+
+    async def exchange(
+        self,
+        method: str,
+        params: dict[str, Any] | None,
+        *,
+        headers: Mapping[str, str] | None = None,
+        drop: Collection[str] = (),
+        timeout: float = 10.0,
+    ) -> HttpResult:
+        """POST one request with headers added (``headers``) or removed (``drop``, any case),
+        for security probes: a foreign Origin, no credentials, a bad token. The answer is
+        returned as raw HTTP, never matched against pending requests."""
+        if self._client is None:
+            raise TransportError("connection is not open")
+        self.calls[f"{method} (security probe)"] += 1
+        lowered = {name.lower() for name in drop}
+        # Drop from the connection's own headers first, then add the probe's: a probe may
+        # replace a header (a bad token for the real one).
+        sent = {k: v for k, v in self._headers(None).items() if k.lower() not in lowered}
+        sent.update(headers or {})
+        body = jsonrpc.encode(jsonrpc.request(self._ids.next(), method, params))
+        try:
+            with anyio.fail_after(timeout):
+                response = await self._client.post(
+                    self.url, content=body, headers=sent, timeout=timeout
+                )
+        except (TimeoutError, httpx.TimeoutException):
+            raise RequestTimeout(f"{method}: no answer within {timeout:g} s") from None
+        except httpx.HTTPError as exc:
+            raise TransportError(f"{method}: {exc.__class__.__name__}: {exc}") from exc
+        return HttpResult(response.status_code, dict(response.headers), response.text[:RAW_LIMIT])
+
+    async def fetch(self, url: str, *, timeout: float = 10.0) -> HttpResult:
+        """GET a document (OAuth metadata) without the configured headers: credentials meant
+        for the MCP endpoint are never sent to another URL."""
+        if self._client is None:
+            raise TransportError("connection is not open")
+        self.calls["HTTP GET (metadata)"] += 1
+        try:
+            with anyio.fail_after(timeout):
+                response = await self._client.get(
+                    url, headers={"Accept": "application/json"}, timeout=timeout
+                )
+        except (TimeoutError, httpx.TimeoutException):
+            raise RequestTimeout(f"GET {url}: no answer within {timeout:g} s") from None
+        except httpx.HTTPError as exc:
+            raise TransportError(f"GET {url}: {exc.__class__.__name__}: {exc}") from exc
+        return HttpResult(response.status_code, dict(response.headers), response.text[:RAW_LIMIT])
 
     async def http_get(self, *, timeout: float = 10.0) -> int:
         """Send a bare GET to the MCP endpoint and return the status (2026-07-28 expects 405)."""

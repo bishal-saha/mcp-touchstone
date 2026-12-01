@@ -56,7 +56,7 @@ async def test_server_matches_expectation(name: str) -> None:
     expected = EXPECTED[name]
     if expected.get("transport") == "http":
         with http_server(name) as url:
-            await check(Target(url=url), expected)
+            await check(Target(url=url, headers=expected.get("headers")), expected)
     else:
         await check(
             Target(command=[sys.executable, str(ROOT / "servers" / f"{name}.py")]), expected

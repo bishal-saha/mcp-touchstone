@@ -182,6 +182,7 @@ def serve_http(
     legacy: bool = False,
     notification_status: int = 202,
     sse: bool = False,
+    auth: dict[str, Any] | None = None,
     **options: Any,
 ) -> None:
     """Serve MCP over Streamable HTTP on 127.0.0.1:<--port> (JSON responses only).
@@ -189,13 +190,21 @@ def serve_http(
     Modern (default): validates the request headers, refuses unknown versions with 400 + -32022,
     unknown methods with 404 + -32601. ``legacy``: 2025-11-25 rules (no header validation; a
     session id from ``initialize``). ``sse`` answers requests as a one-event SSE stream instead of
-    JSON. The other flags exist to plant one defect each.
+    JSON. ``auth`` requires ``Authorization: Bearer <token>`` (keys: ``token``; ``challenge``: put
+    ``resource_metadata`` in the 401; ``metadata``: the document served at the well-known URI, or
+    ``"default"`` for a correct one; ``accept_any``: the defect of not checking tokens). The other
+    flags exist to plant one defect each.
     """
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, required=True)
     port = parser.parse_args().port
     if legacy:
         options.setdefault("check_modern", False)
+    base = f"http://127.0.0.1:{port}"
+    metadata_url = f"{base}/.well-known/oauth-protected-resource/mcp"
+    metadata = (auth or {}).get("metadata")
+    if metadata == "default":
+        metadata = {"resource": f"{base}/mcp", "authorization_servers": ["https://auth.example"]}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args: Any) -> None:  # keep stderr quiet
@@ -228,8 +237,33 @@ def serve_http(
             self.send(403, {"jsonrpc": "2.0", "error": error}, {})
             return True
 
+        def unauthorized(self) -> bool:
+            """401 unless the request carries the right bearer token (when ``auth`` is set)."""
+            if auth is None:
+                return False
+            given = self.headers.get("Authorization") or ""
+            if given.startswith("Bearer ") and (
+                auth.get("accept_any") or given == f"Bearer {auth['token']}"
+            ):
+                return False
+            challenge = "Bearer"
+            if auth.get("challenge"):
+                challenge += f' resource_metadata="{metadata_url}"'
+            error = {"code": -32600, "message": "Unauthorized"}
+            self.send(401, {"jsonrpc": "2.0", "error": error}, {"WWW-Authenticate": challenge})
+            return True
+
         def do_GET(self) -> None:
-            if self.origin_refused():
+            if self.path.startswith("/.well-known/oauth-protected-resource"):
+                if metadata is not None and self.path in (
+                    "/.well-known/oauth-protected-resource/mcp",
+                    "/.well-known/oauth-protected-resource",
+                ):
+                    self.send(200, metadata, {})
+                else:
+                    self.send(404, None, {})
+                return
+            if self.origin_refused() or self.unauthorized():
                 return
             self.send(get_status, None, {})
 
@@ -237,7 +271,7 @@ def serve_http(
             self.send(200 if legacy else 405, None, {})
 
         def do_POST(self) -> None:
-            if self.origin_refused():
+            if self.origin_refused() or self.unauthorized():
                 return
             raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             try:

@@ -7,11 +7,12 @@ from pathlib import Path
 
 from mcp_touchstone.report import Report
 from mcp_touchstone.report.json_report import render_json
+from mcp_touchstone.report.junit import render_junit
 from mcp_touchstone.report.sarif import render_sarif
 
 Writer = Callable[[Report], str]
 
-WRITERS: dict[str, Writer] = {"json": render_json, "sarif": render_sarif}
+WRITERS: dict[str, Writer] = {"json": render_json, "junit": render_junit, "sarif": render_sarif}
 
 
 def parse_report_option(value: str) -> tuple[str, Path]:

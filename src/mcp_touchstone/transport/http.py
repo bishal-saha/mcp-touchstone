@@ -104,6 +104,9 @@ class HttpConnection:
         self.headers = dict(headers or {})
         self.calls: Counter[str] = Counter()
         self.session_id: str | None = None
+        # Legacy (2025-11-25) servers hand out session ids; modern ones must not. Once a server is
+        # known to be modern, ids are ignored so a stray one never leaks into later requests.
+        self.track_sessions = True
         self.invalid_messages: list[Incoming] = []
         self.stray: list[Incoming] = []
         self.notify_statuses: list[tuple[str, int]] = []
@@ -181,7 +184,7 @@ class HttpConnection:
                     headers=all_headers,
                     timeout=timeout,
                 ) as response:
-                    if session := response.headers.get(SESSION_HEADER):
+                    if self.track_sessions and (session := response.headers.get(SESSION_HEADER)):
                         self.session_id = session
                     final, notifications, raw = await self._read(response, request_id, method)
         except (TimeoutError, httpx.TimeoutException):
@@ -251,6 +254,22 @@ class HttpConnection:
                 handle(payload)
         return final, notifications, clip(text)
 
+    async def http_get(self, *, timeout: float = 10.0) -> int:
+        """Send a bare GET to the MCP endpoint and return the status (2026-07-28 expects 405)."""
+        if self._client is None:
+            raise TransportError("connection is not open")
+        self.calls["HTTP GET"] += 1
+        try:
+            with anyio.fail_after(timeout):
+                async with self._client.stream(
+                    "GET", self.url, headers={"Accept": "text/event-stream"}, timeout=timeout
+                ) as response:
+                    return response.status_code  # the body is never read: it may never end
+        except (TimeoutError, httpx.TimeoutException):
+            raise RequestTimeout(f"GET: no answer within {timeout:g} s") from None
+        except httpx.HTTPError as exc:
+            raise TransportError(f"GET: {exc.__class__.__name__}: {exc}") from exc
+
     def _remember_version(self, headers: Mapping[str, str]) -> None:
         for name, value in headers.items():
             if name.lower() == VERSION_HEADER.lower():
@@ -281,6 +300,6 @@ class HttpConnection:
             raise RequestTimeout(f"{method}: no answer within 10 s") from None
         except httpx.HTTPError as exc:
             raise TransportError(f"{method}: {exc.__class__.__name__}: {exc}") from exc
-        if session := response.headers.get(SESSION_HEADER):
+        if self.track_sessions and (session := response.headers.get(SESSION_HEADER)):
             self.session_id = session
         self.notify_statuses.append((method, response.status_code))

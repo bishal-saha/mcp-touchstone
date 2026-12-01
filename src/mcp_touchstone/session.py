@@ -23,6 +23,7 @@ from typing import Any, Literal
 from mcp_touchstone import protocol
 from mcp_touchstone.protocol import Era
 from mcp_touchstone.transport import Connection, Reply, RequestTimeout, TransportError
+from mcp_touchstone.transport.http import HttpConnection
 
 Profile = Literal["auto", "modern", "legacy"]
 
@@ -209,6 +210,9 @@ async def negotiate(
     if profile != "legacy":
         modern = await _try_modern(conn, timeout, evidence)
         if modern is not None:
+            if isinstance(conn, HttpConnection):
+                conn.track_sessions = False
+                conn.session_id = None
             return Session(conn, modern, timeout=timeout)
         if profile == "modern":
             raise NegotiationError("the server does not speak a modern MCP version", evidence)

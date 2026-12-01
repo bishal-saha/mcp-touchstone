@@ -243,3 +243,31 @@ def test_safe_text_handles_unicode_tricks() -> None:
 def test_a_crashed_check_is_not_a_pass() -> None:
     r = report(Outcome("MCP-TEST-003", "crashes", "test", Status.ERROR, reason="KeyError: x"))
     assert r.exit_code(Severity.CRITICAL) == 1
+
+
+async def test_modern_http_session_ignores_session_ids() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        rid = body_id(request)
+        result = {
+            "resultType": "complete",
+            "ttlMs": 0,
+            "cacheScope": "public",
+            "supportedVersions": ["2026-07-28"],
+            "capabilities": {},
+            "tools": [],
+        }
+        return httpx.Response(
+            200,
+            json={"jsonrpc": "2.0", "id": rid, "result": result},
+            headers={"Mcp-Session-Id": "should-be-ignored"},
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with HttpConnection(URL, client=client) as conn:
+        session = await negotiate(conn)
+        await session.call("tools/list")
+    assert "mcp-session-id" not in seen[-1].headers
+    assert all(r.method != "DELETE" for r in seen)

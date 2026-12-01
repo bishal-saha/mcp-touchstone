@@ -5,9 +5,12 @@ Each server in this folder is deliberately simple, so that its one defect is eas
 
 from __future__ import annotations
 
+import argparse
+import base64
 import json
 import sys
 from collections.abc import Callable
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 MODERN = "2026-07-28"
@@ -54,18 +57,40 @@ def discover_result(capabilities: dict[str, Any], name: str) -> dict[str, Any]:
     )
 
 
-def serve(
+def answer(
+    message: dict[str, Any],
     handlers: dict[str, Handler],
     *,
     check_modern: bool = True,
     accept_cursors: bool = False,
     fallback: Handler | None = None,
-) -> None:
-    """Answer requests from stdin until it closes.
+) -> dict[str, Any] | None:
+    """The JSON-RPC answer to one message (``None`` for a notification).
 
     Unknown methods get -32601 (or go to ``fallback``). These servers never paginate, so any cursor
     on a ``*/list`` request is invalid (-32602) unless ``accept_cursors`` is set.
     """
+    if "id" not in message:  # notifications need no answer
+        return None
+    method, params = message.get("method"), message.get("params") or {}
+    handler = handlers.get(method, fallback)
+    try:
+        if handler is None:
+            raise RpcError(-32601, "Method not found")
+        if method.endswith("/list") and "cursor" in params and not accept_cursors:
+            raise RpcError(-32602, "Invalid cursor")
+        if check_modern:
+            require_modern_version(params)
+        return {"jsonrpc": "2.0", "id": message["id"], "result": handler(params)}
+    except RpcError as exc:
+        error: dict[str, Any] = {"code": exc.code, "message": exc.message}
+        if exc.data is not None:
+            error["data"] = exc.data
+        return {"jsonrpc": "2.0", "id": message["id"], "error": error}
+
+
+def serve(handlers: dict[str, Handler], **options: Any) -> None:
+    """Answer requests from stdin until it closes (options: see ``answer``)."""
     for line in sys.stdin:
         try:
             message = json.loads(line)
@@ -74,23 +99,110 @@ def serve(
                 {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
             )
             continue
-        if "id" not in message:  # notifications need no answer
-            continue
-        method, params = message.get("method"), message.get("params") or {}
-        handler = handlers.get(method, fallback)
-        try:
-            if handler is None:
-                raise RpcError(-32601, "Method not found")
-            if method.endswith("/list") and "cursor" in params and not accept_cursors:
-                raise RpcError(-32602, "Invalid cursor")
-            if check_modern:
-                require_modern_version(params)
-            write({"jsonrpc": "2.0", "id": message["id"], "result": handler(params)})
-        except RpcError as exc:
-            error: dict[str, Any] = {"code": exc.code, "message": exc.message}
-            if exc.data is not None:
-                error["data"] = exc.data
-            write({"jsonrpc": "2.0", "id": message["id"], "error": error})
+        response = answer(message, handlers, **options)
+        if response is not None:
+            write(response)
+
+
+# -- Streamable HTTP ---------------------------------------------------------------------------
+
+NAMED = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
+
+
+def decode_header(value: str) -> str:
+    if value.startswith("=?base64?") and value.endswith("?="):
+        return base64.b64decode(value[9:-2]).decode()
+    return value
+
+
+def header_problem(headers: Any, message: dict[str, Any]) -> str | None:
+    """What is wrong with the MCP request headers, per the 2026-07-28 "Server Validation" rules."""
+    params = message.get("params") or {}
+    body_version = (params.get("_meta") or {}).get(META_VERSION)
+    version = headers.get("MCP-Protocol-Version")
+    if version is None:
+        return "MCP-Protocol-Version header is missing"
+    if version != body_version:
+        return "MCP-Protocol-Version header does not match _meta"
+    if headers.get("Mcp-Method") != message.get("method"):
+        return "Mcp-Method header does not match the body"
+    name_param = NAMED.get(message.get("method", ""))
+    if name_param is not None:
+        name = headers.get("Mcp-Name")
+        if name is None or decode_header(name) != params.get(name_param):
+            return "Mcp-Name header does not match the body"
+    return None
+
+
+def serve_http(
+    handlers: dict[str, Handler],
+    *,
+    validate_headers: bool = True,
+    get_status: int = 405,
+    session_id: str | None = None,
+    legacy: bool = False,
+    notification_status: int = 202,
+    **options: Any,
+) -> None:
+    """Serve MCP over Streamable HTTP on 127.0.0.1:<--port> (JSON responses only).
+
+    Modern (default): validates the request headers, refuses unknown versions with 400 + -32022,
+    unknown methods with 404 + -32601. ``legacy``: 2025-11-25 rules (no header validation; a
+    session id from ``initialize``). The other flags exist to plant one defect each.
+    """
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, required=True)
+    port = parser.parse_args().port
+    if legacy:
+        options.setdefault("check_modern", False)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:  # keep stderr quiet
+            pass
+
+        def send(self, status: int, body: dict[str, Any] | None, extra: dict[str, str]) -> None:
+            data = json.dumps(body).encode() if body is not None else b""
+            self.send_response(status)
+            if body is not None:
+                self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            for key, value in extra.items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self) -> None:
+            self.send(get_status, None, {})
+
+        def do_DELETE(self) -> None:
+            self.send(200 if legacy else 405, None, {})
+
+        def do_POST(self) -> None:
+            raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            try:
+                message = json.loads(raw)
+            except ValueError:
+                error = {"code": -32700, "message": "Parse error"}
+                self.send(400, {"jsonrpc": "2.0", "id": None, "error": error}, {})
+                return
+            extra = {"Mcp-Session-Id": session_id} if session_id else {}
+            if "id" not in message:
+                self.send(notification_status, None, extra)
+                return
+            if not legacy and validate_headers:
+                problem = header_problem(self.headers, message)
+                if problem is not None:
+                    error = {"code": -32020, "message": problem}
+                    self.send(400, {"jsonrpc": "2.0", "id": message["id"], "error": error}, extra)
+                    return
+            response = answer(message, handlers, **options) or {}
+            code = (response.get("error") or {}).get("code")
+            status = {-32022: 400, -32020: 400, -32021: 400}.get(code, 200)
+            if code == -32601 and not legacy:
+                status = 404
+            self.send(status, response, extra)
+
+    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
 
 RESOURCES = [{"uri": "weather://cities", "name": "cities", "mimeType": "text/plain"}]

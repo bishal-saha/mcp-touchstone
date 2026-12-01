@@ -1,4 +1,5 @@
 # What mcp-touchstone must report for each proving-ground server, exactly.
+# transport: stdio (default) or http (started with --port on a free port).
 # era: the era it must detect, or `negotiation_error` when it must give up (exit code 2).
 # failing: the exact set of check ids that must fail (info findings included). A missing or an
 # extra failure is a bug.
@@ -57,6 +58,30 @@ servers:
   logging_capability:
     era: modern
     failing: [MCP-DEPR-002]
+  http_modern_minimal:
+    transport: http
+    era: modern
+    failing: []
+  http_no_header_check:
+    transport: http
+    era: modern
+    failing: [MCP-TRAN-002, MCP-TRAN-003, MCP-TRAN-004, MCP-TRAN-005]
+  http_get_200:
+    transport: http
+    era: modern
+    failing: [MCP-TRAN-006]
+  http_mints_session:
+    transport: http
+    era: modern
+    failing: [MCP-TRAN-007]
+  http_legacy_minimal:
+    transport: http
+    era: legacy
+    failing: [MCP-DEPR-001]
+  http_legacy_notify_200:
+    transport: http
+    era: legacy
+    failing: [MCP-TRAN-008, MCP-DEPR-001]
   silent:
     era: negotiation_error
     failing: []

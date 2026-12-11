@@ -9,8 +9,7 @@ import pytest
 
 pytestmark = pytest.mark.integration
 
-# The project under test is the current folder: this repo, or the repo tools/verify-step checks
-# (which runs these tests from a temporary copy).
+# The project under test is the current folder.
 ROOT = Path.cwd()
 
 

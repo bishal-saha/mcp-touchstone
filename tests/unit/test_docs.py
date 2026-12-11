@@ -9,7 +9,7 @@ from mcp_touchstone.checks import all_checks
 from mcp_touchstone.cli.main import app
 from mcp_touchstone.docs import generate
 
-# The repo that is installed (also when tools/verify-step runs these tests from a temporary copy).
+# The repo that is installed.
 DOCS = Path(mcp_touchstone.__file__).resolve().parents[2] / "docs" / "checks"
 
 

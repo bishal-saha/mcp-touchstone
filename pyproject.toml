@@ -53,7 +53,7 @@ build-backend = "hatchling.build"
 packages = ["src/mcp_touchstone"]
 
 [tool.hatch.build.targets.sdist]
-# What a source build needs, and the proof (tests, proving ground); never the private devlogs.
+# What a source build needs, and the proof (tests, proving ground).
 include = [
     "src",
     "tests",

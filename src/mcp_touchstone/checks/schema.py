@@ -1,7 +1,7 @@
 """Tool-schema quality: how well the tool definitions serve the model that reads them.
 
 All checks here are static: they read the tools the inventory collected and send nothing. Each
-says where its rule comes from: the MCP spec (MUST = high, SHOULD = medium), the owner's
+says where its rule comes from: the MCP spec (MUST = high, SHOULD = medium), the author's
 ``mcp-tool-shape-benchmark`` (measured), or a heuristic (low or info, documented as such).
 """
 
@@ -210,7 +210,7 @@ class ToolNameFormat(Check):
 class ToolDefinitionSize(Check):
     """All tool definitions together stay a reasonable size.
 
-    Clients send every tool definition to the model on every turn. In the owner's tool-shape
+    Clients send every tool definition to the model on every turn. In the author's tool-shape
     benchmark, re-sending definitions on each turn was one of the two main sources of input
     tokens. Estimated with four characters per token (a model's tokenizer will differ):
     above 8,000 tokens is low, above 20,000 medium. The thresholds are a heuristic.
@@ -243,7 +243,7 @@ class ToolDefinitionSize(Check):
 class ToolCount(Check):
     """The server does not offer more tools than a model can choose between well.
 
-    In the owner's tool-shape benchmark, the server with more, narrower tools drew more exploratory
+    In the author's tool-shape benchmark, the server with more, narrower tools drew more exploratory
     calls (4.5 against 1.1 per ticket-triage task for one model). Many clients also cap how many
     tools they pass to a model. Above 40 tools is low, above 100 medium; the thresholds are a
     heuristic.
@@ -304,7 +304,7 @@ MIN_DESCRIPTION = 12
 class UsefulDescriptions(Check):
     """Tools and their required parameters have descriptions a model can act on.
 
-    The description is how a model decides which tool to call and what to pass. In the owner's
+    The description is how a model decides which tool to call and what to pass. In the author's
     tool-shape benchmark the endpoint-wrapper server, whose descriptions were "accurate and well
     written", reached 100% task success on both models. A tool without a description is medium;
     a very short one (under 12 characters, or just the name again) and required parameters

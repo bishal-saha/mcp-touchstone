@@ -1,6 +1,3 @@
-> **Hold:** do not publish this until the private reports from this scan have been sent to the
-> maintainers. The server list is public and short, so even counts point at projects.
-
 # Ecosystem scan, 2026-12-01
 
 mcp-touchstone 0.1.0, `--mode sandbox` (no network, read-only root). Servers tested: **7** of 7 listed; with no failing check: **0**.

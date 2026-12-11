@@ -12,7 +12,7 @@
 
 ## Why it matters
 
-Clients send every tool definition to the model on every turn. In the owner's tool-shape
+Clients send every tool definition to the model on every turn. In the author's tool-shape
 benchmark, re-sending definitions on each turn was one of the two main sources of input
 tokens. Estimated with four characters per token (a model's tokenizer will differ):
 above 8,000 tokens is low, above 20,000 medium. The thresholds are a heuristic.

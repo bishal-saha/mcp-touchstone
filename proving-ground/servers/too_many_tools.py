@@ -2,7 +2,7 @@
 
 Expected: MCP-SCHM-010.
 
-The endpoint-per-entity shape the owner's tool-shape benchmark measured against.
+The endpoint-per-entity shape the author's tool-shape benchmark measured against.
 """
 
 from _kit import discover_result, modern, serve

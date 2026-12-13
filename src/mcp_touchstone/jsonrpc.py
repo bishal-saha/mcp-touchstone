@@ -38,11 +38,45 @@ def _valid_id(value: object) -> bool:
     return isinstance(value, str) or (isinstance(value, int) and not isinstance(value, bool))
 
 
+# Far deeper than any real JSON-RPC message. Checked explicitly, before parsing, so the verdict is
+# the same on every machine: Python 3.14 limits nesting by the real C stack, so a deep line
+# overflows on one machine and parses to the end (a plain "not JSON") on another with a bigger
+# stack, such as a CI runner.
+MAX_NESTING = 512
+
+
+def _nested_too_deeply(line: str) -> bool:
+    # Cheap pre-check in C: a line with few brackets cannot be too deep.
+    if line.count("[") + line.count("{") <= MAX_NESTING:
+        return False
+    depth = 0
+    in_string = escaped = False
+    for ch in line:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in "[{":
+            depth += 1
+            if depth > MAX_NESTING:
+                return True
+        elif ch in "]}":
+            depth -= 1
+    return False
+
+
 def parse_line(line: str) -> Incoming:
     """Classify one line of server output. Never raises."""
+    if _nested_too_deeply(line):
+        return _invalid(line, "nested too deeply")
     try:
         data = json.loads(line)
-    except RecursionError:  # e.g. 100 000 "[" in a row: not a ValueError, but just as broken
+    except RecursionError:  # safety net: the explicit check above should catch it first
         return _invalid(line, "nested too deeply")
     except ValueError:
         return _invalid(line, "not JSON")

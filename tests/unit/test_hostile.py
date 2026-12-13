@@ -33,6 +33,18 @@ URL = "http://server.test/mcp"
 # -- parsing and encoding --------------------------------------------------------------------------
 
 
+def test_nesting_limit_ignores_brackets_inside_strings() -> None:
+    text = "[" * (jsonrpc.MAX_NESTING + 10)
+    line = '{"jsonrpc": "2.0", "id": 1, "result": {"text": "' + text + '"}}'
+    assert jsonrpc.parse_line(line).kind != "invalid"
+
+
+def test_nesting_just_under_the_limit_still_parses() -> None:
+    depth = jsonrpc.MAX_NESTING - 2
+    line = '{"jsonrpc": "2.0", "id": 1, "result": {"v": ' + "[" * depth + "]" * depth + "}}"
+    assert jsonrpc.parse_line(line).kind != "invalid"
+
+
 def test_deeply_nested_json_is_invalid_not_a_crash() -> None:
     message = jsonrpc.parse_line("[" * 100_000)
     assert message.kind == "invalid"
